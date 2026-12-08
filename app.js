@@ -613,7 +613,7 @@ function renderSnapshotChart() {
   svg += `<path class="chart-line" d="${line}"/>`;
   svg += `<line class="chart-crosshair" id="chartCross" x1="0" x2="0" y1="${pad.t}" y2="${base}"/>`;
   if (pts.length <= 36) for (const p of pts) svg += `<circle class="chart-dot" data-i="${p.i}" cx="${p.x}" cy="${p.y}" r="4"/>`;
-  svg += `<circle class="chart-dot is-active" id="chartActive" cx="-20" cy="-20" r="5"/>`;
+  svg += `<circle class="chart-dot is-active" id="chartActive" cx="0" cy="0" r="5" style="opacity:0"/>`;
   svg += `<rect class="chart-hit" x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent"/>`;
   svg += `</svg><div class="chart-tooltip" id="chartTip"></div>`;
   wrap.innerHTML = svg;
@@ -628,7 +628,7 @@ function renderSnapshotChart() {
     let best = pts[0];
     for (const p of pts) if (Math.abs(p.x - mx) < Math.abs(best.x - mx)) best = p;
     cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.style.opacity = 1;
-    act.setAttribute('cx', best.x); act.setAttribute('cy', best.y);
+    act.setAttribute('cx', best.x); act.setAttribute('cy', best.y); act.style.opacity = 1;
     const prev = best.i > 0 ? snaps[best.i - 1] : null;
     const ch = prev ? best.s.v - prev.v : null;
     tip.innerHTML = `<div class="ttl-date">${fmtDate(best.s.date)}</div>
@@ -640,7 +640,7 @@ function renderSnapshotChart() {
     tip.style.top = (best.y * (r.height / H)) + 'px';
     tip.style.opacity = 1;
   }
-  function hide() { cross.style.opacity = 0; act.setAttribute('cx', -20); tip.style.opacity = 0; }
+  function hide() { cross.style.opacity = 0; act.style.opacity = 0; tip.style.opacity = 0; }
   svgEl.addEventListener('pointermove', (e) => show(e.clientX));
   svgEl.addEventListener('pointerdown', (e) => show(e.clientX));
   svgEl.addEventListener('pointerleave', hide);
@@ -663,7 +663,7 @@ function renderSnapshotTable() {
   for (const s of [...snaps].reverse()) {
     const v = snapValue(s);
     const g = base ? (v / base - 1) * 100 : 0;
-    html += `<tr><td>${fmtDate(s.date)}</td>
+    html += `<tr><td>${fmtShortDate(s.date)}</td>
       ${COLS.map(c => `<td class="num ${blur}">${fmtEUR.format(s[c[1]] || 0)}</td>`).join('')}
       <td class="num ${blur}" style="font-weight:600">${fmtEUR.format(v)}</td>
       <td><span class="pill ${g >= 0 ? 'gain' : 'loss'}">${fmtPct(g)}</span></td></tr>`;
