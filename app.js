@@ -344,9 +344,12 @@ function render() {
   if (!STATE.data) return;
   reconcilePending();
   renderPendingBanner();
-  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('active', a.dataset.route === STATE.route));
-  document.getElementById('route-overzicht').hidden = STATE.route !== 'overzicht';
-  document.getElementById('route-historiek').hidden = STATE.route !== 'historiek';
+  document.querySelectorAll('.tabs a, .tabbar-item').forEach(a => a.classList.toggle('active', a.dataset.route === STATE.route));
+  const ov = document.getElementById('route-overzicht'), hi = document.getElementById('route-historiek');
+  const wasHidden = (STATE.route === 'overzicht' ? ov : hi).hidden;
+  ov.hidden = STATE.route !== 'overzicht';
+  hi.hidden = STATE.route !== 'historiek';
+  if (wasHidden) window.scrollTo(0, 0);
   if (STATE.route === 'overzicht') renderOverzicht();
   else renderHistoriek();
 }
@@ -358,137 +361,298 @@ function renderPendingBanner() {
   el.innerHTML = `<span>◷</span><span>${STATE.pending.length} wijziging${STATE.pending.length > 1 ? 'en' : ''} wacht${STATE.pending.length > 1 ? 'en' : 't'} op verwerking door Claude · <a href="#/historiek">Bekijk</a></span>`;
 }
 
+const blurCls = () => STATE.privacy ? 'num-blur' : '';
+const assetColor = (cls) => `var(${ASSET_COLOR_VAR[cls] || '--text-3'})`;
+
+// ---------- Tijdreeks voor de grafieken ----------
+const RANGES = [['1M', 'Maand'], ['3M', '3 maanden'], ['YTD', 'Dit jaar'], ['1J', '1 jaar'], ['MAX', 'Alles']];
+const RANGE_LABEL = { '1M': 'afgelopen maand', '3M': 'afgelopen 3 maanden', 'YTD': 'dit jaar', '1J': 'afgelopen jaar', 'MAX': 'sinds start' };
+STATE.range = { ov: 'YTD', hist: 'MAX' };
+const isoToT = (iso) => new Date(iso + 'T00:00:00').getTime();
+function rangeStart(key, tEnd) {
+  const d = new Date(tEnd);
+  if (key === '1M') d.setMonth(d.getMonth() - 1);
+  else if (key === '3M') d.setMonth(d.getMonth() - 3);
+  else if (key === 'YTD') return new Date(d.getFullYear(), 0, 1).getTime();
+  else if (key === '1J') d.setFullYear(d.getFullYear() - 1);
+  else return -Infinity;
+  return d.getTime();
+}
+// punten binnen het bereik; het beginpunt wordt lineair geïnterpoleerd zodat de lijn exact op de startdatum begint
+function sliceRange(all, key) {
+  if (all.length < 2) return all;
+  const tEnd = all[all.length - 1].t;
+  const t0 = rangeStart(key, tEnd);
+  if (t0 <= all[0].t) return all;
+  const out = all.filter(p => p.t >= t0);
+  const prev = [...all].reverse().find(p => p.t < t0);
+  if (prev && (!out.length || out[0].t > t0)) {
+    const next = out[0];
+    const v = next ? prev.v + (next.v - prev.v) * (t0 - prev.t) / (next.t - prev.t) : prev.v;
+    out.unshift({ t: t0, v, synthetic: true });
+  }
+  return out;
+}
+function seriesFor(pot, withNow, nowTotal) {
+  const pts = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date))
+    .map(s => ({ t: isoToT(s.date), v: snapValue(s, pot) }));
+  if (withNow) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const tNow = today.getTime();
+    if (pts.length && pts[pts.length - 1].t >= tNow) pts[pts.length - 1] = { t: tNow, v: nowTotal, now: true };
+    else pts.push({ t: tNow, v: nowTotal, now: true });
+  }
+  return pts;
+}
+const fmtShortT = (t) => { const d = new Date(t); return d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short' }) + " '" + String(d.getFullYear()).slice(2); };
+const fmtChartDate = (t) => new Date(t).toLocaleDateString('nl-BE', { day: 'numeric', month: 'short', year: 'numeric' });
+
+function renderRanges(el, which, onChange, allPts) {
+  el.innerHTML = RANGES.map(([k, title]) => {
+    const n = sliceRange(allPts, k).length;
+    return `<button data-r="${k}" title="${title}" class="${STATE.range[which] === k ? 'active' : ''}" ${n < 2 ? 'disabled' : ''}>${k === 'MAX' ? 'Max' : k}</button>`;
+  }).join('');
+  el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { STATE.range[which] = b.dataset.r; onChange(); }));
+}
+
+// Lijngrafiek met "scrubben": vinger/muis over de grafiek toont waarde + datum in de koptekst (zoals in een bank-app).
+function renderLineChart(wrap, pts, { onScrub, onLeave, height = 180 } = {}) {
+  if (pts.length < 2) { wrap.innerHTML = '<div class="chart-empty">Nog te weinig gegevens voor een grafiek in deze periode.</div>'; return; }
+  const W = Math.max(wrap.clientWidth, 260), H = height;
+  const pad = { t: 22, r: 20, b: 26, l: 20 };
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  const vals = pts.map(p => p.v);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = (hi - lo) || Math.max(1, hi * 0.01);
+  lo -= span * 0.12; hi += span * 0.12;
+  const X = (t) => pad.l + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (W - pad.l - pad.r);
+  const Y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const P = pts.map((p, i) => ({ ...p, x: X(p.t), y: Y(p.v), i }));
+  const line = P.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const base = H - pad.b;
+  const gid = 'g' + Math.random().toString(36).slice(2, 7);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Evolutie van ${fmtChartDate(t0)} tot ${fmtChartDate(t1)}">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="chart-grad-top"/><stop offset="1" class="chart-grad-bottom"/></linearGradient></defs>`;
+  // stippellijn op startwaarde = referentie voor winst/verlies in deze periode
+  svg += `<line class="chart-base" x1="${pad.l}" x2="${W - pad.r}" y1="${P[0].y}" y2="${P[0].y}"/>`;
+  svg += `<path d="${line} L${P[P.length - 1].x.toFixed(1)},${base} L${P[0].x.toFixed(1)},${base} Z" fill="url(#${gid})"/>`;
+  svg += `<path class="chart-line" d="${line}"/>`;
+  svg += `<text class="chart-axis-label" x="${pad.l}" y="${H - 6}" text-anchor="start">${fmtShortT(t0)}</text>`;
+  svg += `<text class="chart-axis-label" x="${W - pad.r}" y="${H - 6}" text-anchor="end">${P[P.length - 1].now ? 'Nu' : fmtShortT(t1)}</text>`;
+  svg += `<line class="chart-crosshair" x1="0" x2="0" y1="${pad.t - 4}" y2="${base}"/>`;
+  svg += `<text class="chart-scrub-label" x="0" y="${pad.t - 10}" text-anchor="middle"></text>`;
+  for (const p of P) if (!p.synthetic && P.length <= 40) svg += `<circle class="chart-dot" cx="${p.x}" cy="${p.y}" r="3.5"/>`;
+  svg += `<circle class="chart-dot is-active" cx="${P[P.length - 1].x}" cy="${P[P.length - 1].y}" r="5.5"/>`;
+  svg += `</svg>`;
+  wrap.innerHTML = svg;
+  const svgEl = wrap.querySelector('svg'), cross = svgEl.querySelector('.chart-crosshair'),
+    lab = svgEl.querySelector('.chart-scrub-label'), act = svgEl.querySelector('.chart-dot.is-active');
+  const last = P[P.length - 1];
+  function show(clientX) {
+    const r = svgEl.getBoundingClientRect();
+    const mx = (clientX - r.left) * (W / r.width);
+    let best = P[0];
+    for (const p of P) if (Math.abs(p.x - mx) < Math.abs(best.x - mx)) best = p;
+    cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.style.opacity = 1;
+    lab.textContent = best.now ? 'Nu' : fmtChartDate(best.t);
+    lab.setAttribute('x', Math.min(Math.max(best.x, 40), W - 40)); lab.style.opacity = 1;
+    act.setAttribute('cx', best.x); act.setAttribute('cy', best.y);
+    onScrub && onScrub(best, P[0]);
+  }
+  function hide() {
+    cross.style.opacity = 0; lab.style.opacity = 0;
+    act.setAttribute('cx', last.x); act.setAttribute('cy', last.y);
+    onLeave && onLeave();
+  }
+  svgEl.addEventListener('pointermove', e => show(e.clientX));
+  svgEl.addEventListener('pointerdown', e => show(e.clientX));
+  svgEl.addEventListener('pointerleave', hide);
+  svgEl.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') hide(); });
+  svgEl.addEventListener('pointercancel', hide);
+}
+
+function gainLine(diff, base, suffix) {
+  const pct = base ? (diff / base) * 100 : 0;
+  const cls = diff >= 0 ? 'gain' : 'loss';
+  return `<span class="${cls}">${diff >= 0 ? '▲' : '▼'} <span class="${blurCls()}">${fmtEUR.format(Math.abs(diff))}</span> (${fmtPctPlain(Math.abs(pct))})</span><span class="muted">${suffix}</span>`;
+}
+
+// ---------- Overzicht ----------
 function renderOverzicht() {
   const t = computeTotals();
+  const potSuffix = POT_SUFFIX[STATE.pot] || '';
+  document.getElementById('heroLabel').textContent = 'Totaal vermogen' + potSuffix;
 
-  document.getElementById('heroLabel').textContent = 'Totaal vermogen' + (POT_SUFFIX[STATE.pot] || '');
-  document.getElementById('heroAmount').innerHTML = formatMoneyBig(t.total);
-  const pillClass = t.gain >= 0 ? 'gain' : 'loss';
-  const blurCls = STATE.privacy ? 'num-blur' : '';
-  document.getElementById('heroGain').innerHTML =
-    `<span class="pill ${pillClass}"><span class="${blurCls}">${fmtSigned(t.gain)}</span>&nbsp;(${fmtPct(t.gainPct)})</span>
-     <span class="hero-gain-label">ongerealiseerd op beleggingen</span>`;
+  // status/verversen
   const anyLive = t.positions.some(p => p.isLive);
   let status, statusCls;
-  if (STATE.pricesStatus === 'loading' && !anyLive) { status = 'Koersen laden…'; statusCls = 'is-loading'; }
+  if (STATE.pricesStatus === 'loading' && !anyLive) { status = 'Koersen laden…'; statusCls = ''; }
   else if (anyLive) {
     const latest = Math.max(...t.positions.filter(p => p.isLive).map(p => STATE.livePrices[p.ticker].time));
-    status = `Live koersen · ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`; statusCls = 'is-live';
+    status = `Live · ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`; statusCls = 'is-live';
   } else {
     const bd = STATE.data.meta?.baselineDate;
-    status = `Laatst gekende waarde${bd ? ' · ' + fmtDate(bd) : ''}`; statusCls = 'is-stale';
+    status = `Koersen van ${bd ? fmtShortDate(bd) : '—'}`; statusCls = 'is-stale';
   }
-  document.getElementById('heroStatus').innerHTML = `<span class="status-dot ${statusCls}"></span>${status}`;
+  document.getElementById('heroStatus').innerHTML = `<button class="hero-status" id="btnRefreshPrices" title="Koersen verversen"><span class="status-dot ${statusCls}"></span>${status}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>`;
 
-  // allocatie
-  const classes = Object.entries(t.byClass).filter(([, v]) => v > 0.004);
-  const barEl = document.getElementById('allocBar');
-  const legendEl = document.getElementById('allocLegend');
-  barEl.innerHTML = ''; legendEl.innerHTML = '';
-  const order = ['cash', 'bitcoin', 'etf', 'zilver'];
-  classes.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
-  for (const [cls, val] of classes) {
-    const pct = t.total > 0 ? (val / t.total) * 100 : 0;
-    const colorVar = `var(${ASSET_COLOR_VAR[cls] || '--text-3'})`;
-    const span = document.createElement('span');
-    span.style.width = Math.max(pct, 1) + '%';
-    span.style.background = colorVar;
-    barEl.appendChild(span);
-    const row = document.createElement('div');
-    row.className = 'alloc-row';
-    row.innerHTML = `<span class="alloc-dot" style="background:${colorVar}"></span>
-      <span>${ASSET_LABELS[cls] || cls}</span>
-      <span class="alloc-amt num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(val)}</span>
-      <span class="alloc-pct num">${fmtPctPlain(pct)}</span>`;
-    legendEl.appendChild(row);
+  // grafiek + bedrag
+  const all = seriesFor(STATE.pot, true, t.total);
+  const amountEl = document.getElementById('heroAmount'), gainEl = document.getElementById('heroGain');
+  function drawOv() {
+    const pts = sliceRange(all, STATE.range.ov);
+    const first = pts[0];
+    const setHead = (p) => {
+      amountEl.innerHTML = formatMoneyBig(p.v);
+      gainEl.innerHTML = pts.length >= 2
+        ? gainLine(p.v - first.v, first.v, p.now ? RANGE_LABEL[STATE.range.ov] : 'op ' + fmtChartDate(p.t))
+        : '';
+    };
+    setHead(pts[pts.length - 1] || { v: t.total, now: true });
+    renderLineChart(document.getElementById('ovChart'), pts, { onScrub: (p) => setHead(p), onLeave: () => setHead(pts[pts.length - 1]) });
+    renderRanges(document.getElementById('ovRanges'), 'ov', drawOv, all);
   }
+  if (sliceRange(all, STATE.range.ov).length < 2) STATE.range.ov = 'MAX';
+  drawOv();
+
+  // KPI's
+  const pct = (v) => t.total > 0 ? fmtPctPlain(v / t.total * 100) + ' van totaal' : '';
+  const lastSnap = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date)).filter(s => isoToT(s.date) < new Date().setHours(0, 0, 0, 0)).pop();
+  const sinceSnap = lastSnap ? t.total - snapValue(lastSnap) : null;
+  const kpis = [
+    { label: 'Belegd', dot: '--c-etf', value: fmtEUR.format(t.posTotal), blur: true, sub: pct(t.posTotal) },
+    { label: 'Cash', dot: '--c-cash', value: fmtEUR.format(t.cashTotal), blur: true, sub: pct(t.cashTotal) },
+    { label: 'Ongerealiseerd', value: fmtSigned(t.gain), blur: true, cls: t.gain >= 0 ? 'gain' : 'loss', sub: fmtPct(t.gainPct) },
+    lastSnap
+      ? { label: `Sinds ${fmtShortDate(lastSnap.date)}`, value: fmtSigned(sinceSnap), blur: true, cls: sinceSnap >= 0 ? 'gain' : 'loss', sub: fmtPct(snapValue(lastSnap) ? sinceSnap / snapValue(lastSnap) * 100 : 0) }
+      : { label: 'Posities', value: String(t.positions.length), sub: 'in deze weergave' },
+  ];
+  document.getElementById('kpis').innerHTML = kpis.map(k => `<div class="kpi">
+      <div class="kpi-label">${k.dot ? `<span class="kpi-dot" style="background:var(${k.dot})"></span>` : ''}${k.label}</div>
+      <div class="kpi-value num ${k.cls || ''}"><span class="${k.blur ? blurCls() : ''}">${k.value}</span></div>
+      <div class="kpi-sub">${k.sub}</div></div>`).join('');
+
+  renderAllocation(t);
 
   // posities
   const posEl = document.getElementById('positionsList');
-  posEl.innerHTML = '';
-  for (const p of t.positions) {
+  document.getElementById('posCount').textContent = t.positions.length || '';
+  const sorted = [...t.positions].sort((a, b) => b.liveValue - a.liveValue);
+  posEl.innerHTML = sorted.length ? sorted.map(p => {
     const gain = p.liveValue - p.totalCost;
     const gainPct = p.totalCost > 0 ? (gain / p.totalCost) * 100 : 0;
-    const colorVar = `var(${ASSET_COLOR_VAR[p.assetClass] || '--text-3'})`;
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.innerHTML = `<span class="row-dot" style="background:${colorVar}"></span>
+    const potTxt = STATE.pot === 'alles' ? ` · ${p.pot === 'gezin' ? 'Gezin' : 'Mijn'}` : '';
+    return `<div class="row">
+      <span class="avatar" style="background:${assetColor(p.assetClass)}">${positionGlyph(p)}</span>
       <div class="row-main">
-        <div class="row-name">${p.name}</div>
-        <div class="row-sub">${p.ticker} · ${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${p.isLive ? ' · <span class="live-tag">live</span>' : ''}</div>
+        <div class="row-name">${shortName(p.name)}</div>
+        <div class="row-sub">${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${potTxt}${p.isLive ? ' · <span class="live-tag">live</span>' : ''}</div>
       </div>
       <div class="row-value">
-        <div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(p.liveValue)}</div>
+        <div class="row-amount num"><span class="${blurCls()}">${fmtEUR.format(p.liveValue)}</span></div>
         <div class="row-gain ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</div>
-      </div>`;
-    posEl.appendChild(row);
-  }
-  if (t.positions.length === 0) posEl.innerHTML = '<div class="row-sub">Geen beleggingen in deze weergave.</div>';
+      </div></div>`;
+  }).join('') : '<div class="empty">Geen beleggingen in deze weergave.</div>';
 
-  // cash tabel
-  renderCashTable(t);
+  renderCashList(t);
 
   // recent
   const recentEl = document.getElementById('recentList');
   const recent = [...(STATE.data.transactions || [])].filter(txPotMatches).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
-  recentEl.innerHTML = recent.length ? '' : '<div class="row-sub">Nog geen transacties.</div>';
+  recentEl.innerHTML = recent.length ? '' : '<div class="empty">Nog geen transacties.</div>';
   for (const tx of recent) recentEl.appendChild(renderTxRow(tx, true));
+}
+
+const shortName = (n) => n.replace(/\s*UCITS\s*ETF.*$/i, '').replace(/\s*\((Acc|Dist)\)\s*$/i, '').replace(/\s+ETP$/i, '').trim();
+function positionGlyph(p) {
+  if (p.assetClass === 'bitcoin') return '₿';
+  if (p.assetClass === 'zilver') return 'Ag';
+  if (/bond|aggregate|obligat/i.test(p.name)) return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 3.4 8.2 8 9 4.6-.8 8-4.5 8-9V6z"/></svg>';
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>';
 }
 
 function formatMoneyBig(total) {
   const parts = fmtEUR.formatToParts(total);
-  let whole = '', cents = '';
-  let seenDecimal = false;
+  let whole = '', cents = '', seenDecimal = false;
   for (const part of parts) {
     if (part.type === 'decimal') { seenDecimal = true; continue; }
     if (seenDecimal && part.type === 'fraction') cents = part.value;
     else if (!seenDecimal) whole += part.value;
   }
-  const blurClass = STATE.privacy ? 'num-blur' : '';
-  return `<span class="${blurClass}">${whole}<span class="cents">,${cents}</span></span>`;
+  return `<span class="${blurCls()}">${whole}<span class="cents">,${cents}</span></span>`;
 }
 
-function renderCashTable(t) {
-  const el = document.getElementById('cashTable');
-  const showMijn = STATE.pot !== 'gezin';
-  const showGezin = STATE.pot !== 'mijn';
-  const accounts = ['saxo', 'traderepublic', 'belfius', 'medirect-group', 'crelan'];
-  const mijnA = STATE.data.accounts.mijn || {};
-  const gezinA = STATE.data.accounts.gezin || {};
+// ---------- Verdeling als donut ----------
+function renderAllocation(t) {
+  const el = document.getElementById('alloc');
+  const order = ['cash', 'etf', 'bitcoin', 'zilver'];
+  const classes = Object.entries(t.byClass).filter(([, v]) => v > 0.004).sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  if (!classes.length || t.total <= 0) { el.innerHTML = '<div class="empty">Niets om te tonen.</div>'; return; }
+  const R = 70, C = 2 * Math.PI * R, GAP = classes.length > 1 ? 3 : 0;
+  let acc = 0, segs = '';
+  classes.forEach(([cls, val], i) => {
+    const frac = val / t.total;
+    const len = Math.max(frac * C - GAP, 1.5);
+    segs += `<circle class="donut-seg" data-i="${i}" r="${R}" cx="90" cy="90" stroke="${assetColor(cls)}"
+      stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-acc * C - GAP / 2).toFixed(2)}"/>`;
+    acc += frac;
+  });
+  const compact = new Intl.NumberFormat('nl-BE', { notation: 'compact', maximumFractionDigits: 1 }).format(t.total);
+  el.innerHTML = `<div class="donut"><svg viewBox="0 0 180 180">${segs}</svg>
+      <div class="donut-center"><div class="donut-center-label" id="dcLabel">${classes.length} klassen</div><div class="donut-center-value" id="dcValue"><span class="${blurCls()}">€ ${compact}</span></div></div></div>
+    <div class="legend">${classes.map(([cls, val], i) => `<button class="legend-row" data-i="${i}">
+      <span class="legend-dot" style="background:${assetColor(cls)}"></span><span>${ASSET_LABELS[cls] || cls}</span>
+      <span class="legend-amt num"><span class="${blurCls()}">${fmtEUR.format(val)}</span></span>
+      <span class="legend-pct num">${fmtPctPlain(val / t.total * 100)}</span></button>`).join('')}</div>`;
+  const donut = el.querySelector('.donut');
+  const dcL = el.querySelector('#dcLabel'), dcV = el.querySelector('#dcValue');
+  const focus = (i) => {
+    donut.classList.toggle('has-focus', i != null);
+    el.querySelectorAll('.donut-seg,.legend-row').forEach(n => n.classList.toggle('is-focus', i != null && n.dataset.i == i));
+    if (i == null) { dcL.textContent = `${classes.length} klassen`; dcV.innerHTML = `<span class="${blurCls()}">€ ${compact}</span>`; return; }
+    const [cls, val] = classes[i];
+    dcL.textContent = ASSET_LABELS[cls] || cls; dcV.textContent = fmtPctPlain(val / t.total * 100);
+  };
+  el.querySelectorAll('.donut-seg,.legend-row').forEach(n => {
+    n.addEventListener('pointerenter', () => focus(+n.dataset.i));
+    n.addEventListener('pointerleave', () => focus(null));
+    n.addEventListener('click', () => focus(donut.classList.contains('has-focus') && n.classList.contains('is-focus') ? null : +n.dataset.i));
+  });
+}
 
-  let head = '<thead><tr><th>Rekening</th>';
-  if (showMijn) head += '<th>Mijn</th>';
-  if (showGezin) head += '<th>Gezin</th>';
-  head += '<th>Totaal</th></tr></thead>';
-
-  function rowHtml(label, mijnVal, gezinVal, sub) {
-    const total = (mijnVal || 0) + (gezinVal || 0);
-    let r = `<tr${sub ? ' class="sub"' : ''}><td>${label}</td>`;
-    if (showMijn) r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${mijnVal != null ? fmtEUR.format(mijnVal) : '—'}</td>`;
-    if (showGezin) r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${gezinVal != null ? fmtEUR.format(gezinVal) : '—'}</td>`;
-    r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(total)}</td></tr>`;
-    return r;
-  }
-
-  let body = '<tbody>';
-  body += rowHtml('Saxo', mijnA['saxo'], gezinA['saxo']);
-  body += rowHtml('Trade Republic', mijnA['traderepublic'], gezinA['traderepublic']);
-  body += rowHtml('Belfius', mijnA['belfius'], gezinA['belfius']);
-  const medirectMijn = (mijnA['medirect-zicht'] || 0) + (mijnA['medirect-spaar'] || 0) + (mijnA['medirect-limietorders'] || 0);
-  const medirectGezin = gezinA['medirect'] || 0;
-  body += rowHtml('MeDirect', mijnA['medirect-zicht'] != null ? medirectMijn : null, gezinA['medirect'] != null ? medirectGezin : null);
-  if (mijnA['medirect-zicht'] != null) body += rowHtml('Zicht', mijnA['medirect-zicht'], null, true);
-  if (mijnA['medirect-spaar'] != null) body += rowHtml('Spaar', mijnA['medirect-spaar'], null, true);
-  if (mijnA['medirect-limietorders'] != null) body += rowHtml('Gereserveerd voor limietorders', mijnA['medirect-limietorders'], null, true);
-  if (gezinA['crelan'] != null) body += rowHtml('Crelan', null, gezinA['crelan']);
-  body += '</tbody>';
-
-  let foot = '<tfoot><tr><td>Totaal cash</td>';
-  if (showMijn) foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(Object.values(mijnA).reduce((s, v) => s + v, 0))}</td>`;
-  if (showGezin) foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(Object.values(gezinA).reduce((s, v) => s + v, 0))}</td>`;
-  foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(t.cashTotal)}</td></tr></tfoot>`;
-
-  el.innerHTML = head + body + foot;
+// ---------- Cash per rekening ----------
+const BANK_MONO = { saxo: 'S', traderepublic: 'TR', belfius: 'B', medirect: 'MD', crelan: 'C' };
+function renderCashList(t) {
+  const el = document.getElementById('cashList');
+  const mijnA = STATE.data.accounts.mijn || {}, gezinA = STATE.data.accounts.gezin || {};
+  const showMijn = STATE.pot !== 'gezin', showGezin = STATE.pot !== 'mijn';
+  const md = ['medirect-zicht', 'medirect-spaar', 'medirect-limietorders'];
+  const banks = [
+    { key: 'saxo', label: 'Saxo', mijn: mijnA.saxo, gezin: gezinA.saxo },
+    { key: 'traderepublic', label: 'Trade Republic', mijn: mijnA.traderepublic, gezin: gezinA.traderepublic },
+    { key: 'belfius', label: 'Belfius', mijn: mijnA.belfius, gezin: gezinA.belfius },
+    { key: 'medirect', label: 'MeDirect', mijn: md.some(k => mijnA[k] != null) ? md.reduce((s, k) => s + (mijnA[k] || 0), 0) : undefined, gezin: gezinA.medirect,
+      detail: [['Zicht', mijnA['medirect-zicht']], ['Spaar', mijnA['medirect-spaar']], ['Limietorders', mijnA['medirect-limietorders']]].filter(d => d[1] != null && STATE.pot === 'mijn') },
+    { key: 'crelan', label: 'Crelan', mijn: mijnA.crelan, gezin: gezinA.crelan },
+  ].map(b => ({ ...b, total: (showMijn ? b.mijn || 0 : 0) + (showGezin ? b.gezin || 0 : 0),
+    present: (showMijn && b.mijn != null) || (showGezin && b.gezin != null) }))
+   .filter(b => b.present).sort((a, b) => b.total - a.total);
+  document.getElementById('cashCount').textContent = banks.length || '';
+  const bl = blurCls();
+  el.innerHTML = banks.map(b => {
+    const parts = [];
+    if (STATE.pot === 'alles') {
+      if (b.mijn != null) parts.push(`<span class="nw">Mijn <span class="${bl}">${fmtEUR.format(b.mijn)}</span></span>`);
+      if (b.gezin != null) parts.push(`<span class="nw">Gezin <span class="${bl}">${fmtEUR.format(b.gezin)}</span></span>`);
+    }
+    let sub = parts.join(' · ') || (STATE.pot === 'gezin' ? 'Gezin' : 'Mijn');
+    if (b.detail?.length) sub += '<br>' + b.detail.map(([l, v]) => `<span class="nw">${l} <span class="${bl}">${fmtEUR.format(v)}</span></span>`).join(' · ');
+    return `<div class="row"><span class="avatar avatar-neutral">${BANK_MONO[b.key] || b.label[0]}</span>
+      <div class="row-main"><div class="row-name">${b.label}</div><div class="row-sub wrap">${sub}</div></div>
+      <div class="row-value"><div class="row-amount num"><span class="${bl}">${fmtEUR.format(b.total)}</span></div>
+      <div class="row-sub">${t.cashTotal > 0 ? fmtPctPlain(b.total / t.cashTotal * 100) : ''}</div></div></div>`;
+  }).join('') + `<div class="row-total"><span>Totaal cash</span><span class="num"><span class="${bl}">${fmtEUR.format(t.cashTotal)}</span></span></div>`;
 }
 
 function txIcon(type) {
@@ -521,9 +685,9 @@ function renderTxRow(tx, compact) {
   row.innerHTML = `<span class="hist-icon">${txIcon(tx.type)}</span>
     <div class="row-main">
       <div class="row-name">${txDescription(tx)}</div>
-      <div class="row-sub">${fmtDate(tx.date)}${tx.id ? ' · ' + tx.id : ''}</div>
+      <div class="row-sub">${fmtDate(tx.date)}</div>
     </div>
-    ${amt != null ? `<div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtSigned(amt)}</div>` : ''}`;
+    ${amt != null ? `<div class="row-amount num ${amt >= 0 ? 'gain' : ''}"><span class="${blurCls()}">${fmtSigned(amt)}</span></div>` : ''}`;
   return row;
 }
 
@@ -545,17 +709,7 @@ function txPotMatches(tx) {
 }
 const POT_SUFFIX = { alles: '', mijn: ' · Mijn', gezin: ' · Gezin' };
 
-// ---------- Historiek-grafiek (vermogen per momentopname, volgens Alles/Mijn/Gezin) ----------
-function niceTicks(lo, hi, n) {
-  if (lo === hi) { lo -= 1; hi += 1; }
-  const raw = (hi - lo) / (n - 1);
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(st => st >= raw);
-  const start = Math.floor(lo / step) * step, end = Math.ceil(hi / step) * step;
-  const out = [];
-  for (let v = start; v <= end + step / 2; v += step) out.push(v);
-  return out;
-}
+// ---------- Historiek-grafiek (momentopnamen, volgens Alles/Mijn/Gezin) ----------
 const fmtCompactEUR = (v) => '€ ' + new Intl.NumberFormat('nl-BE', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
 const fmtShortDate = (iso) => {
   const d = new Date(iso + 'T00:00:00');
@@ -563,90 +717,23 @@ const fmtShortDate = (iso) => {
 };
 
 function renderSnapshotChart() {
-  const wrap = document.getElementById('snapshotChart');
-  const head = document.getElementById('snapshotChartHead');
-  const snaps = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date))
-    .map(x => ({ ...x, v: snapValue(x) }));
-  const blur = STATE.privacy ? 'num-blur' : '';
-  document.getElementById('chartTitle').textContent = 'Evolutie' + (POT_SUFFIX[STATE.pot] || '');
-  if (snaps.length < 2) {
-    head.innerHTML = '';
-    wrap.innerHTML = '<div class="chart-empty">Vanaf twee momentopnamen verschijnt hier de evolutie.</div>';
-    return;
+  document.getElementById('chartTitle').textContent = 'Momentopnamen' + (POT_SUFFIX[STATE.pot] || '');
+  const all = seriesFor(STATE.pot, false);
+  const amountEl = document.getElementById('histAmount'), gainEl = document.getElementById('histGain');
+  function draw() {
+    const pts = sliceRange(all, STATE.range.hist);
+    const first = pts[0], last = pts[pts.length - 1];
+    const setHead = (p, isLast) => {
+      if (!p) { amountEl.textContent = '—'; gainEl.innerHTML = ''; return; }
+      amountEl.innerHTML = formatMoneyBig(p.v);
+      gainEl.innerHTML = pts.length >= 2 ? gainLine(p.v - first.v, first.v, (isLast ? 'op ' : 'op ') + fmtChartDate(p.t)) : '';
+    };
+    setHead(last, true);
+    renderLineChart(document.getElementById('snapshotChart'), pts, { onScrub: (p) => setHead(p), onLeave: () => setHead(last, true) });
+    renderRanges(document.getElementById('histRanges'), 'hist', draw, all);
   }
-  const first = snaps[0], last = snaps[snaps.length - 1];
-  const diff = last.v - first.v;
-  const diffPct = first.v ? (diff / first.v) * 100 : 0;
-  head.innerHTML = `<div class="chart-head-amount num ${blur}">${fmtEUR.format(last.v)}</div>
-    <div class="chart-head-meta"><span class="pill ${diff >= 0 ? 'gain' : 'loss'}"><span class="${blur}">${fmtSigned(diff)}</span>&nbsp;(${fmtPct(diffPct)})</span>
-    <span>sinds ${fmtDate(first.date)}</span></div>`;
-
-  const W = Math.max(wrap.clientWidth, 260), H = 200;
-  const pad = { t: 10, r: 8, b: 26, l: 56 };
-  const ts = snaps.map(x => new Date(x.date + 'T00:00:00').getTime());
-  const t0 = ts[0], t1 = ts[ts.length - 1];
-  const vals = snaps.map(x => x.v);
-  const ticks = niceTicks(Math.min(...vals), Math.max(...vals), 4);
-  const lo = ticks[0], hi = ticks[ticks.length - 1];
-  const X = (t) => pad.l + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (W - pad.l - pad.r);
-  const Y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
-  const pts = snaps.map((x, i) => ({ x: X(ts[i]), y: Y(x.v), s: x, i }));
-
-  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Evolutie vermogen van ${fmtDate(first.date)} tot ${fmtDate(last.date)}">
-    <defs><linearGradient id="chartAreaGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" class="chart-grad-top"/><stop offset="1" class="chart-grad-bottom"/></linearGradient></defs>`;
-  for (const v of ticks) {
-    const y = Y(v);
-    svg += `<line class="chart-grid-line" x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}"/>`;
-    svg += `<text class="chart-axis-label ${blur}" x="${pad.l - 8}" y="${y + 4}" text-anchor="end">${fmtCompactEUR(v)}</text>`;
-  }
-  // x-labels: eerste, laatste en tussenliggende als er plaats is
-  const labelIdx = [0];
-  for (let i = 1; i < pts.length - 1; i++) {
-    if (pts[i].x - pts[labelIdx[labelIdx.length - 1]].x > 80 && pts[pts.length - 1].x - pts[i].x > 80) labelIdx.push(i);
-  }
-  labelIdx.push(pts.length - 1);
-  for (const i of labelIdx) {
-    const anchor = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
-    svg += `<text class="chart-axis-label" x="${pts[i].x}" y="${H - 6}" text-anchor="${anchor}">${fmtShortDate(pts[i].s.date)}</text>`;
-  }
-  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const base = H - pad.b;
-  svg += `<path class="chart-area" d="${line} L${pts[pts.length - 1].x.toFixed(1)},${base} L${pts[0].x.toFixed(1)},${base} Z"/>`;
-  svg += `<path class="chart-line" d="${line}"/>`;
-  svg += `<line class="chart-crosshair" id="chartCross" x1="0" x2="0" y1="${pad.t}" y2="${base}"/>`;
-  if (pts.length <= 36) for (const p of pts) svg += `<circle class="chart-dot" data-i="${p.i}" cx="${p.x}" cy="${p.y}" r="4"/>`;
-  svg += `<circle class="chart-dot is-active" id="chartActive" cx="0" cy="0" r="5" style="opacity:0"/>`;
-  svg += `<rect class="chart-hit" x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent"/>`;
-  svg += `</svg><div class="chart-tooltip" id="chartTip"></div>`;
-  wrap.innerHTML = svg;
-
-  const svgEl = wrap.querySelector('svg');
-  const cross = wrap.querySelector('#chartCross');
-  const act = wrap.querySelector('#chartActive');
-  const tip = wrap.querySelector('#chartTip');
-  function show(clientX) {
-    const r = svgEl.getBoundingClientRect();
-    const mx = (clientX - r.left) * (W / r.width);
-    let best = pts[0];
-    for (const p of pts) if (Math.abs(p.x - mx) < Math.abs(best.x - mx)) best = p;
-    cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.style.opacity = 1;
-    act.setAttribute('cx', best.x); act.setAttribute('cy', best.y); act.style.opacity = 1;
-    const prev = best.i > 0 ? snaps[best.i - 1] : null;
-    const ch = prev ? best.s.v - prev.v : null;
-    tip.innerHTML = `<div class="ttl-date">${fmtDate(best.s.date)}</div>
-      <div class="ttl-val num ${blur}">${fmtEUR.format(best.s.v)}</div>
-      ${prev ? `<div class="ttl-chg ${ch >= 0 ? 'gain' : 'loss'}"><span class="${blur}">${fmtSigned(ch)}</span> t.o.v. vorige</div>` : ''}`;
-    const tw = tip.offsetWidth || 140;
-    const left = Math.min(Math.max(best.x * (r.width / W), tw / 2), r.width - tw / 2);
-    tip.style.left = left + 'px';
-    tip.style.top = (best.y * (r.height / H)) + 'px';
-    tip.style.opacity = 1;
-  }
-  function hide() { cross.style.opacity = 0; act.style.opacity = 0; tip.style.opacity = 0; }
-  svgEl.addEventListener('pointermove', (e) => show(e.clientX));
-  svgEl.addEventListener('pointerdown', (e) => show(e.clientX));
-  svgEl.addEventListener('pointerleave', hide);
+  if (sliceRange(all, STATE.range.hist).length < 2) STATE.range.hist = 'MAX';
+  draw();
 }
 
 // ---------- Historiek ----------
@@ -769,11 +856,28 @@ function closeDrawer() {
 }
 overlayEl.addEventListener('click', closeDrawer);
 
-function openDrawer(html) {
+function openDrawer(html, compact = false) {
+  drawerEl.classList.toggle('drawer-compact', compact);
   drawerEl.innerHTML = html;
   overlayEl.classList.add('open');
   drawerEl.classList.add('open');
   drawerEl.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
+}
+
+function openActionSheet() {
+  const opt = (id, icon, title, sub) => `<button class="sheet-option" data-act="${id}"><span class="avatar">${icon}</span>
+    <span><div class="sheet-option-title">${title}</div><div class="sheet-option-sub">${sub}</div></span></button>`;
+  openDrawer(`
+    <div class="drawer-head"><strong>Nieuw</strong><button class="icon-btn" data-close aria-label="Sluiten">✕</button></div>
+    <div class="drawer-body"><div class="sheet-options">
+      ${opt('trade', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>', 'Aan- of verkoop', 'ETF, bitcoin, zilver…')}
+      ${opt('cash', '€', 'Rente of cash bij/af', 'Rente, dividend, storting, opname, kosten')}
+      ${opt('transfer', '⇄', 'Cash verplaatsen', 'Tussen rekeningen of tussen Mijn en Gezin')}
+    </div></div>`, true);
+  drawerEl.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
+    const a = b.dataset.act;
+    if (a === 'trade') openLogDrawer(); else if (a === 'cash') openCashDrawer(); else openTransferDrawer();
+  }));
 }
 
 function openTransferDrawer() {
@@ -863,7 +967,7 @@ function openLogDrawer() {
     <div class="drawer-body">
       <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
       <div id="step1">
-        <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Rente / cash</button></div>
+        <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Cash</button></div>
         <div class="field"><label>Positie</label><select id="lPos">${posOptions}</select></div>
         <div id="newPosFields" hidden>
           <div class="field"><label>Naam</label><input type="text" id="lNewName"></div>
@@ -936,7 +1040,7 @@ function openCashDrawer() {
     <div class="drawer-body">
       <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
       <div id="step1">
-        <div class="segmented2" id="txSwitch"><button data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button class="active" data-t="cash">Rente / cash</button></div>
+        <div class="segmented2" id="txSwitch"><button data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button class="active" data-t="cash">Cash</button></div>
         <div class="field"><label>Soort</label>
           <div class="chips" id="cKind">${Object.entries(CASH_KINDS).map(([k, v], i) => `<button class="chip ${i === 0 ? 'chip-active' : ''}" data-k="${k}">${v.label}</button>`).join('')}</div>
         </div>
@@ -1131,10 +1235,9 @@ document.getElementById('potFilter').addEventListener('click', (e) => {
   STATE.pot = btn.dataset.pot;
   render();
 });
-document.getElementById('btnTransfer').addEventListener('click', openTransferDrawer);
-document.getElementById('btnTransferMobile').addEventListener('click', openTransferDrawer);
-document.getElementById('btnLog').addEventListener('click', openLogDrawer);
-document.getElementById('btnLogMobile').addEventListener('click', openLogDrawer);
+document.getElementById('btnLog').addEventListener('click', openActionSheet);
+document.getElementById('btnPlus').addEventListener('click', openActionSheet);
+window.addEventListener('scroll', () => document.querySelector('.topbar').classList.toggle('is-scrolled', window.scrollY > 4), { passive: true });
 function togglePrivacy() {
   STATE.privacy = !STATE.privacy;
   localStorage.setItem('vermogen_privacy', STATE.privacy ? '1' : '0');
@@ -1204,10 +1307,13 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); 
   // hoogte van de (sticky) topbar doorgeven aan CSS, voor sticky maandkoppen in de historiek
   const topbar = document.querySelector('.topbar');
   new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', topbar.offsetHeight + 'px')).observe(topbar);
-  let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { if (STATE.route === 'historiek' && STATE.data) renderSnapshotChart(); }, 120); });
-  document.getElementById('btnRefreshPrices').addEventListener('click', async (e) => {
-    const b = e.currentTarget; b.classList.add('is-spinning');
-    try { await refreshLivePrices(); } finally { b.classList.remove('is-spinning'); }
+  let rT, lastW = innerWidth;
+  window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { if (innerWidth !== lastW && STATE.data) { lastW = innerWidth; render(); } }, 150); });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('#btnRefreshPrices');
+    if (!b) return;
+    b.classList.add('is-spinning');
+    try { await refreshLivePrices(); } finally { document.getElementById('btnRefreshPrices')?.classList.remove('is-spinning'); }
   });
   STATE.route = location.hash.replace('#/', '') || 'overzicht';
   runFaceIdGate();

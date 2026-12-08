@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Vermogen">
 <meta name="theme-color" content="#0b0e14">
-<meta name="app-version" content="20261208h">
-<link rel="stylesheet" href="style.css?v=20261208h">
+<meta name="app-version" content="20261208i">
+<link rel="stylesheet" href="style.css?v=20261208i">
 <!-- Let op: verhoog bij elke wijziging de app-version hierboven én de ?v=... achter style.css en app.js (zelfde waarde),
      anders tonen toestellen (vooral de "Zet op beginscherm"-app) een verouderde cache-versie. -->
 </head>
@@ -83,8 +83,7 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button class="btn btn-sm" id="btnTransfer">⇄ <span>Cash verplaatsen</span></button>
-        <button class="btn btn-sm btn-primary" id="btnLog">+ <span>Transactie loggen</span></button>
+        <button class="btn btn-sm btn-primary btn-new" id="btnLog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>Nieuw</span></button>
         <button class="icon-btn" id="btnPrivacy" title="Bedragen verbergen (H)" aria-label="Bedragen verbergen" aria-pressed="false"></button>
         <div class="menu-wrap">
           <button class="icon-btn" id="btnMenu" title="Meer" aria-label="Meer" aria-haspopup="true" aria-expanded="false">
@@ -107,71 +106,85 @@
   <main class="container">
     <div id="pendingBanner" class="banner" hidden></div>
 
-    <section id="route-overzicht">
-      <div class="grid">
-        <div class="col-12 card">
+    <section id="route-overzicht" class="route">
+      <div class="ov-grid">
+        <section class="block block-hero">
           <div class="hero-top">
             <div class="hero-label" id="heroLabel">Totaal vermogen</div>
-            <button class="icon-btn icon-btn-sm" id="btnRefreshPrices" title="Koersen verversen" aria-label="Koersen verversen">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-            </button>
+            <div class="hero-status" id="heroStatus"></div>
           </div>
           <div class="hero-amount num" id="heroAmount">—</div>
           <div class="hero-gain" id="heroGain"></div>
-          <div class="hero-status" id="heroStatus"></div>
-        </div>
+          <div class="chart-wrap chart-hero" id="ovChart"></div>
+          <div class="range-row" id="ovRanges"></div>
+        </section>
 
-        <div class="col-5 card">
-          <div class="section-title">Verdeling</div>
-          <div class="alloc-bar" id="allocBar"></div>
-          <div class="alloc-legend" id="allocLegend"></div>
-        </div>
+        <section class="block block-kpis">
+          <div class="kpis" id="kpis"></div>
+        </section>
 
-        <div class="col-7 card">
-          <div class="section-title">Beleggingen</div>
-          <div class="row-list" id="positionsList"></div>
-        </div>
+        <section class="block block-alloc">
+          <h2 class="block-title">Verdeling</h2>
+          <div class="alloc" id="alloc"></div>
+        </section>
 
-        <div class="col-12 card">
-          <div class="section-title">Cash per rekening</div>
-          <div class="table-scroll">
-            <table class="cash-table" id="cashTable"></table>
+        <section class="block block-pos">
+          <h2 class="block-title">Beleggingen <span class="block-count" id="posCount"></span></h2>
+          <div class="list" id="positionsList"></div>
+        </section>
+
+        <section class="block block-cash">
+          <h2 class="block-title">Cash <span class="block-count" id="cashCount"></span></h2>
+          <div class="list" id="cashList"></div>
+        </section>
+
+        <section class="block block-recent">
+          <div class="block-head">
+            <h2 class="block-title">Recente transacties</h2>
+            <a class="link" href="#/historiek">Alles</a>
           </div>
-        </div>
-
-        <div class="col-12 card">
-          <div class="section-title">Recent</div>
-          <div class="row-list" id="recentList"></div>
-          <a class="card-link" href="#/historiek">Alle transacties →</a>
-        </div>
+          <div class="list" id="recentList"></div>
+        </section>
       </div>
     </section>
 
-    <section id="route-historiek" hidden>
-      <div class="card">
-        <div class="section-title" id="chartTitle">Evolutie</div>
-        <div class="chart-head" id="snapshotChartHead"></div>
-        <div class="chart-wrap" id="snapshotChart"></div>
-        <div class="subsection">
-          <div class="subsection-title">Momentopnamen</div>
-          <p class="subsection-text">Op de 1e van elke maand komt er een vaste momentopname bij. Eerdere momentopnamen wijzigen nadien niet meer.</p>
-          <div class="table-scroll">
-            <table class="cash-table snap-table" id="snapshotTable"></table>
-          </div>
+    <section id="route-historiek" class="route" hidden>
+      <section class="block">
+        <div class="hero-label" id="chartTitle">Evolutie</div>
+        <div class="hero-amount hero-amount-sm num" id="histAmount">—</div>
+        <div class="hero-gain" id="histGain"></div>
+        <div class="chart-wrap chart-hero" id="snapshotChart"></div>
+        <div class="range-row" id="histRanges"></div>
+      </section>
+      <section class="block">
+        <h2 class="block-title">Momentopnamen</h2>
+        <p class="block-sub">Op de 1e van elke maand komt er een vaste momentopname bij. Eerdere momentopnamen wijzigen nadien niet meer.</p>
+        <div class="table-scroll">
+          <table class="data-table snap-table" id="snapshotTable"></table>
         </div>
-      </div>
-      <div class="card">
-        <div class="section-title">Transactiehistoriek</div>
+      </section>
+      <section class="block">
+        <h2 class="block-title">Transacties</h2>
         <div class="filter-row" id="histFilters"></div>
         <div id="histList"></div>
-      </div>
+      </section>
     </section>
   </main>
 
-  <div class="bottom-actions">
-    <button class="btn" id="btnTransferMobile">⇄ Cash verplaatsen</button>
-    <button class="btn btn-primary" id="btnLogMobile">+ Transactie</button>
-  </div>
+  <!-- tabbalk onderaan (mobiel) -->
+  <nav class="tabbar" aria-label="Navigatie">
+    <a href="#/overzicht" data-route="overzicht" class="tabbar-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
+      <span>Overzicht</span>
+    </a>
+    <button class="tabbar-plus" id="btnPlus" aria-label="Nieuwe transactie">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <a href="#/historiek" data-route="historiek" class="tabbar-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 6-6"/></svg>
+      <span>Historiek</span>
+    </a>
+  </nav>
 </div>
 
 <!-- Overlay + drawer -->
@@ -179,6 +192,6 @@
 <aside class="drawer" id="drawer"></aside>
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="app.js?v=20261208h"></script>
+<script src="app.js?v=20261208i"></script>
 </body>
 </html>
