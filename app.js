@@ -1077,7 +1077,7 @@ function openTransferDrawer() {
   openDrawer(`
     <div class="drawer-head"><strong>Cash verplaatsen</strong><button class="icon-btn" data-close>✕</button></div>
     <div class="drawer-body">
-      <div class="drawer-steps" id="stepIndicator">1 Invullen — 2 Doorgeven aan Claude</div>
+      <div class="drawer-steps" id="stepIndicator">1 Invullen — 2 Verwerken</div>
       <div id="step1">
         <div class="field"><label>Van</label><select id="fFrom">${options}</select></div>
         <div class="field"><label>Naar</label><select id="fTo">${options}</select></div>
@@ -1148,6 +1148,126 @@ function openTransferDrawer() {
   });
 }
 
+
+// ---------- Transactie uit PDF/screenshot halen (lokaal, niets wordt verstuurd) ----------
+function loadScriptOnce(src) {
+  return new Promise((res, rej) => {
+    if (document.querySelector(`script[src="${src}"]`)) return res();
+    const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('laden mislukt'));
+    document.head.appendChild(s);
+  });
+}
+async function extractDocText(file, onStatus) {
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+    onStatus('PDF lezen…');
+    const pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    let out = '';
+    for (let i = 1; i <= Math.min(doc.numPages, 4); i++) {
+      const tc = await (await doc.getPage(i)).getTextContent();
+      // regels reconstrueren op basis van y-positie
+      const rows = {};
+      tc.items.forEach(it => { const y = Math.round(it.transform[5]); (rows[y] = rows[y] || []).push(it); });
+      Object.keys(rows).sort((a, b) => b - a).forEach(y => {
+        out += rows[y].sort((a, b) => a.transform[4] - b.transform[4]).map(it => it.str).join(' ') + '\n';
+      });
+    }
+    if (out.replace(/\s/g, '').length > 30) return out;
+    throw new Error('Deze PDF bevat geen leesbare tekst (scan). Neem er een screenshot van.');
+  }
+  onStatus('Screenshot lezen… (eerste keer even geduld)');
+  await loadScriptOnce('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  const worker = await Tesseract.createWorker('nld');
+  try { const r = await worker.recognize(file); return r.data.text; }
+  finally { worker.terminate(); }
+}
+function parseNum(s) {
+  if (s == null) return null;
+  s = String(s).replace(/[€\s]|EUR/gi, '').replace(/[Oo](?=\d)|(?<=\d)[Oo]/g, '0');
+  if (!/\d/.test(s)) return null;
+  const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
+  if (lc > -1 && ld > -1) s = lc > ld ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  else if (lc > -1) s = /,\d{3}$/.test(s) && (s.match(/,/g) || []).length > 1 ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(',', '.');
+  else if (ld > -1 && (s.match(/\./g) || []).length > 1) s = s.replace(/\./g, '');
+  else if (ld > -1 && /^\d{1,3}\.\d{3}$/.test(s)) s = s.replace('.', ''); // 9.968 → 9968 (BE-duizendtal)
+  const v = parseFloat(s.replace(/[^\d.\-]/g, ''));
+  return isFinite(v) ? v : null;
+}
+const NUM = '[-−]?€?\\s?\\d[\\d.,]*';
+function findAfter(text, labels) {
+  for (const l of labels) {
+    const m = text.match(new RegExp('(?:' + l + ')[^\\n\\d€-]{0,40}(' + NUM + ')', 'i'));
+    if (m) return parseNum(m[1]);
+  }
+  return null;
+}
+function parseTradeText(text) {
+  const t = text.replace(/\r/g, '').replace(/[ \t]+/g, ' ');
+  const r = { raw: t };
+  if (/\b(verkoop|verkocht|verkopen|sell|sold|vente)\b/i.test(t)) r.type = 'sell';
+  else if (/\b(koop|aankoop|gekocht|buy|bought|achat)\b/i.test(t)) r.type = 'buy';
+  const d = t.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](20\d{2})\b/) || null;
+  const di = t.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  if (di) r.date = `${di[1]}-${di[2]}-${di[3]}`;
+  else if (d) r.date = `${d[3]}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}`;
+  const isin = t.match(/\b([A-Z]{2}[A-Z0-9]{9}\d)\b/); if (isin) r.isin = isin[1];
+  const qx = t.match(/(\d[\d.,]*)\s*[x×]\s*€?\s*(\d[\d.,]*)/i);
+  if (qx) { r.qty = parseNum(qx[1]); r.price = parseNum(qx[2]); }
+  r.qty = findAfter(t, ['totale hoeveelheid', 'hoeveelheid', 'aantal', 'quantity', 'stuks', 'quantité']) ?? r.qty;
+  if (r.qty == null) { const m = t.match(/\b(?:aankoop|verkoop|koop|buy|sell|bought|sold)\s+(\d[\d.,]*)\s+(?:st\.?\s+|stuks\s+)?[A-Za-z]/i); if (m) r.qty = parseNum(m[1]); }
+  r.price = findAfter(t, ['koers', 'prijs per', 'uitvoeringsprijs', 'price', 'cours']) ?? r.price;
+  r.total = findAfter(t, ['totaal', 'netto bedrag', 'te betalen', 'nettobedrag', 'total', 'montant net', 'bedrag']);
+  const comm = findAfter(t, ['commissie', 'makelaarsloon', 'kosten', 'commission', 'fee']);
+  const tob = findAfter(t, ['beurstaks', 'taks op beursverrichtingen', 'tob', 'stock exchange tax']);
+  if (comm != null || tob != null) r.fees = Math.abs(comm || 0) + Math.abs(tob || 0);
+  if (r.total == null) { // labels en waarden staan vaak in aparte blokken: neem het grootste €-bedrag
+    const eur = [...t.matchAll(/€\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(?:€|EUR)\b/g)].map(m => parseNum(m[1] || m[2])).filter(v => v > 0);
+    if (eur.length) r.total = Math.max(...eur);
+  }
+  if (r.total != null) r.total = Math.abs(r.total);
+  if (/saxo/i.test(t)) r.broker = 'saxo'; else if (/trade ?republic/i.test(t)) r.broker = 'traderepublic';
+  else if (/medirect/i.test(t) || (/naam rekening/i.test(t) && /account number/i.test(t))) r.broker = 'medirect'; else if (/crelan/i.test(t)) r.broker = 'crelan'; else if (/belfius/i.test(t)) r.broker = 'belfius';
+  // MeDirect: rekening "Gezin" = Gezin-pot, rekening "Beleggingen" = Mijn-pot
+  if (r.broker === 'medirect') { if (/\bgezin\b/i.test(t)) r.pot = 'gezin'; else if (/\bbeleggingen\b/i.test(t)) r.pot = 'mijn'; }
+  if (['saxo', 'traderepublic', 'belfius'].includes(r.broker)) r.pot = 'mijn';
+  const acc = t.match(/\b(\d[\d ]{8,}\d)\b/g);
+  const accNo = (acc || []).map(a => a.replace(/\s/g, '')).find(a => a.length >= 10 && a.length <= 20);
+  r.hint = [r.broker || '', accNo ? accNo.slice(-4) : '', (t.match(/naam rekening\s*([A-Za-z]+)/i) || [])[1] || ''].join('|');
+  // ontbrekende waarde afleiden + koers corrigeren als die afgerond getoond wordt
+  if (r.qty > 0 && r.total > 0) {
+    const sign = r.type === 'sell' ? -1 : 1;
+    if (r.price > 0 && r.fees == null) {
+      const f = sign * (r.total - r.qty * r.price);
+      if (f >= 0 && f < r.total * 0.02) r.fees = Math.round(f * 100) / 100;
+      else { r.price = +(r.total / r.qty).toFixed(6); r.fees = 0; r.priceDerived = true; }
+    } else if (!(r.price > 0)) { r.fees = r.fees || 0; r.price = +((r.total - sign * r.fees) / r.qty).toFixed(6); r.priceDerived = true; }
+  }
+  if (r.qty > 0 && r.price > 0 && r.total > 0) {
+    const calc = r.qty * r.price + (r.type === 'sell' ? -1 : 1) * (r.fees || 0);
+    r.mismatch = Math.abs(calc - r.total) > 0.05 ? calc : null;
+  }
+  r.text = t.toLowerCase();
+  return r;
+}
+function matchPosition(r, positions) {
+  const cands = positions.filter(p =>
+    (r.isin && p.isin && p.isin === r.isin) ||
+    (p.name && r.text && r.text.includes(p.name.toLowerCase().split(' ').slice(0, 3).join(' '))));
+  const byKeyword = () => positions.filter(p => {
+    const c = p.assetClass, n = (p.name || '').toLowerCase();
+    if (/acwi/.test(r.text)) return /acwi/.test(n);
+    if (/aggregate|bond|obligat/.test(r.text)) return /bond|aggregate/.test(n);
+    if (/bitcoin/.test(r.text)) return c === 'bitcoin';
+    if (/silver|zilver/.test(r.text)) return c === 'zilver';
+    return false;
+  });
+  const list = cands.length ? cands : byKeyword();
+  return list;
+}
+function docHintMap() { try { return JSON.parse(localStorage.getItem('vermogen_dochints') || '{}'); } catch (e) { return {}; } }
+function saveDocHint(hint, acct) { if (!hint || hint === '||') return; const m = docHintMap(); m[hint] = acct; try { localStorage.setItem('vermogen_dochints', JSON.stringify(m)); } catch (e) {} }
+
 function openLogDrawer() {
   const positions = STATE.data.positions || [];
   const accounts = getAccountsFlat();
@@ -1158,8 +1278,10 @@ function openLogDrawer() {
   openDrawer(`
     <div class="drawer-head"><strong>Transactie loggen</strong><button class="icon-btn" data-close>✕</button></div>
     <div class="drawer-body">
-      <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
       <div id="step1">
+        <label class="btn btn-full doc-btn" for="lDoc">📄 Uit PDF of screenshot</label>
+        <input type="file" id="lDoc" accept="image/*,application/pdf" hidden>
+        <div id="lDocStatus" class="doc-status" hidden></div>
         <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Cash</button></div>
         <div class="field"><label>Positie</label>
           <div class="choices" id="lPosChoices">${posChoices}</div>
@@ -1229,6 +1351,52 @@ function openLogDrawer() {
   [lQty, lPrice, lFees].forEach(el => el.addEventListener('input', validate));
   validate();
 
+  let docHint = null;
+  const docStatus = document.getElementById('lDocStatus');
+  const mark = (el) => { el.classList.add('doc-filled'); };
+  document.getElementById('lDoc').addEventListener('change', async (ev) => {
+    const file = ev.target.files[0]; ev.target.value = '';
+    if (!file) return;
+    docStatus.hidden = false; docStatus.className = 'doc-status';
+    drawerEl.querySelectorAll('.doc-filled').forEach(e => e.classList.remove('doc-filled'));
+    try {
+      const text = await extractDocText(file, (m) => { docStatus.textContent = m; });
+      const r = parseTradeText(text);
+      const notes = [];
+      if (r.type) { const b = drawerEl.querySelector(`#buySell [data-t="${r.type}"]`); b.click(); mark(b); }
+      else notes.push('koop of verkoop');
+      if (r.qty > 0) { lQty.value = r.qty; mark(lQty); } else notes.push('aantal');
+      if (r.price > 0) { lPrice.value = r.price; mark(lPrice); } else notes.push('koers');
+      if (r.fees != null) { lFees.value = r.fees; mark(lFees); }
+      if (r.date) { lDate.value = r.date; mark(lDate); } else notes.push('datum');
+      docHint = r.hint;
+      const remembered = docHintMap()[r.hint];
+      const matches = matchPosition(r, positions);
+      let pos = null;
+      if (remembered && remembered.pos) pos = matches.find(p => p.id === remembered.pos) || null;
+      if (!pos && matches.length === 1) pos = matches[0];
+      if (!pos && matches.length > 1 && r.pot) pos = matches.find(p => p.pot === r.pot) || null;
+      if (pos) { selectPos(pos.id); mark(drawerEl.querySelector(`#lPosChoices [data-id="${pos.id}"]`)); }
+      else notes.push(matches.length > 1 ? 'Mich of Gezin' : 'positie');
+      if (remembered && remembered.acct && [...lAcct.options].some(o => o.value === remembered.acct)) { lAcct.value = remembered.acct; mark(lAcct); }
+      else if (r.broker) {
+        const pref = r.broker === 'medirect' && (pos ? pos.pot : r.pot) === 'mijn' ? 'mijn:medirect-zicht' : null;
+        const o = [...lAcct.options].find(o => o.value === pref) || [...lAcct.options].find(o => o.value.includes(r.broker) && (!pos || o.value.startsWith(pos.pot + ':')));
+        if (o) { lAcct.value = o.value; mark(lAcct); }
+      }
+      if (!(remembered && remembered.acct)) notes.push('rekening (cash) controleren');
+      validate();
+      let msg = '✓ Ingevuld uit document. Controleer alles vóór je bevestigt.';
+      if (r.priceDerived) msg += ' Koers berekend uit totaal ÷ aantal.';
+      if (notes.length) msg += ' Zelf invullen/nakijken: ' + notes.join(', ') + '.';
+      if (r.mismatch) { msg += ` ⚠ Aantal × koers ± kosten (${fmtEUR.format(r.mismatch)}) ≠ totaal op document (${fmtEUR.format(r.total)}).`; docStatus.classList.add('warn'); }
+      docStatus.textContent = msg;
+    } catch (e) {
+      docStatus.classList.add('warn');
+      docStatus.textContent = 'Kon het document niet lezen: ' + (e.message || e) + ' Vul het manueel in.';
+    }
+  });
+
   lNext.addEventListener('click', () => {
     const qty = parseFloat(lQty.value), price = parseFloat(lPrice.value), fees = parseFloat(lFees.value || 0);
     const [ap, ak] = lAcct.value.split(':');
@@ -1241,6 +1409,7 @@ function openLogDrawer() {
       positionLabel: lPos.value === '__new' ? 'Nieuwe positie' : posLabel(positions.find(p => p.id === lPos.value)),
       cashAccount: ak, pot: ap, note: lNote.value || null
     };
+    if (docHint) saveDocHint(docHint, { pos: lPos.value, acct: lAcct.value });
     submitDirect(req);
   });
 }
@@ -1258,7 +1427,7 @@ function openCashDrawer() {
   openDrawer(`
     <div class="drawer-head"><strong>Transactie loggen</strong><button class="icon-btn" data-close>✕</button></div>
     <div class="drawer-body">
-      <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
+      <div class="drawer-steps">1 Invullen — 2 Verwerken</div>
       <div id="step1">
         <div class="segmented2" id="txSwitch"><button data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button class="active" data-t="cash">Cash</button></div>
         <div class="field"><label>Soort</label>
