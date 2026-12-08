@@ -73,6 +73,7 @@ input,select,textarea{font:inherit;color:inherit}
 
 main{padding:var(--s-6) 0 96px}
 .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:var(--s-5)}
+.grid>*{min-width:0}
 @media (max-width:900px){.grid{grid-template-columns:1fr}}
 .col-7{grid-column:span 7}
 .col-5{grid-column:span 5}
