@@ -229,11 +229,28 @@ async function fetchData(token) {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
   });
   if (!res.ok) { const err = new Error('fetch failed'); err.status = res.status; throw err; }
-  const json = await res.json();
+  const [json, koersTijd] = await Promise.all([res.json(), fetchKoersTime(token)]);
   const decoded = decodeURIComponent(escape(atob(json.content.replace(/\n/g, ''))));
   const data = JSON.parse(decoded);
   data._sha = json.sha;
+  data._koersTijd = data.meta?.koersTijd || koersTijd;
   return data;
+}
+// Tijdstip van de laatste koersupdate = datum van de laatste commit "Koersupdate …" op data.json
+async function fetchKoersTime(token) {
+  try {
+    const url = `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/commits?path=${CONFIG.dataPath}&sha=${CONFIG.branch}&per_page=30`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' } });
+    if (!res.ok) return null;
+    const c = (await res.json()).find(c => /koers/i.test(c.commit?.message || ''));
+    return c ? (c.commit.committer?.date || c.commit.author?.date) : null;
+  } catch (e) { return null; }
+}
+function fmtKoersTijd(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return null;
+  const dag = d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short' }).replace('.', '');
+  return `${dag} om ${String(d.getHours()).padStart(2, '0')}u${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 async function tryAutoUnlock() {
@@ -634,7 +651,8 @@ function renderOverzicht() {
   else if (STATE.pricesStatus === 'error') { status = 'Verversen mislukt'; statusCls = 'is-stale'; }
   else {
     const bd = STATE.data.meta?.baselineDate;
-    status = `Koersen van ${bd ? fmtShortDate(bd) : '—'}`; statusCls = 'is-stale';
+    const kt = STATE.data._koersTijd && fmtKoersTijd(STATE.data._koersTijd);
+    status = kt ? `Koersen ${kt}` : `Koersen van ${bd ? fmtShortDate(bd) : '—'}`; statusCls = 'is-stale';
   }
   document.getElementById('heroStatus').innerHTML = `<button class="hero-status" id="btnRefreshPrices" title="Koersen verversen"><span class="status-dot ${statusCls}"></span>${status}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>`;
