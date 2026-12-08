@@ -8,7 +8,13 @@ const CONFIG = {
   dataRepo: "beleggen-data",
   dataPath: "data.json",
   branch: "main",
-  claudeUrl: "https://claude.ai/" // pas aan naar je eigen projectchat-link indien gewenst
+  claudeUrl: "https://claude.ai/", // pas aan naar je eigen projectchat-link indien gewenst
+  // Yahoo Finance's eigen quote-API staat geen rechtstreekse browseraanvragen toe (CORS),
+  // dus deze gratis publieke CORS-proxy haalt de koers op. Enkel tickersymbolen gaan erdoor,
+  // nooit je bedragen, aantallen of accountgegevens. Als deze proxy ooit offline is, valt de
+  // pagina gewoon terug op de laatst gekende koers/waarde uit data.json.
+  priceProxy: "https://api.allorigins.win/raw?url=",
+  priceRefreshMs: 5 * 60 * 1000 // elke 5 min automatisch verversen
 };
 
 const ACCOUNT_LABELS = {
@@ -34,8 +40,43 @@ let STATE = {
   pot: 'alles',
   route: 'overzicht',
   pending: loadPending(),
-  privacy: false
+  privacy: false,
+  livePrices: {}, // ticker -> { price, time, ok }
+  pricesStatus: 'idle' // idle | loading | ok | error
 };
+
+// ---------- Live koersen ----------
+async function fetchLivePrice(ticker) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`;
+  const res = await fetch(CONFIG.priceProxy + encodeURIComponent(url));
+  if (!res.ok) throw new Error('proxy http ' + res.status);
+  const json = await res.json();
+  const result = json?.chart?.result?.[0];
+  const price = result?.meta?.regularMarketPrice;
+  if (typeof price !== 'number') throw new Error('geen koers in antwoord');
+  return { price, time: result.meta.regularMarketTime ? result.meta.regularMarketTime * 1000 : Date.now() };
+}
+
+async function refreshLivePrices() {
+  if (!STATE.data) return;
+  const tickers = [...new Set((STATE.data.positions || []).map(p => p.ticker))];
+  if (tickers.length === 0) return;
+  STATE.pricesStatus = 'loading';
+  const results = await Promise.allSettled(tickers.map(t => fetchLivePrice(t)));
+  let anyOk = false;
+  results.forEach((r, i) => {
+    const ticker = tickers[i];
+    if (r.status === 'fulfilled') {
+      STATE.livePrices[ticker] = { ...r.value, ok: true };
+      anyOk = true;
+    } else {
+      // behoud een eventueel eerder gelukte live koers; anders blijft hij gewoon afwezig
+      if (!STATE.livePrices[ticker]) STATE.livePrices[ticker] = { ok: false };
+    }
+  });
+  STATE.pricesStatus = anyOk ? 'ok' : 'error';
+  render();
+}
 
 // ---------- Token / unlock ----------
 function getToken() {
@@ -105,6 +146,8 @@ function showApp() {
   document.getElementById('unlock').hidden = true;
   document.getElementById('app').hidden = false;
   render();
+  refreshLivePrices();
+  setInterval(refreshLivePrices, CONFIG.priceRefreshMs);
 }
 
 // ---------- Pending (localStorage) ----------
@@ -154,18 +197,28 @@ function getAccountsFlat() {
   return out;
 }
 
+function livePriceFor(position) {
+  const live = STATE.livePrices[position.ticker];
+  return live && live.ok ? live.price : null;
+}
+function currentValueFor(position) {
+  const live = livePriceFor(position);
+  return live != null ? position.shares * live : position.marketValue;
+}
+
 function computeTotals() {
   const accounts = getAccountsFlat().filter(a => potMatches(a.pot));
   const cashTotal = accounts.reduce((s, a) => s + a.amount, 0);
-  const positions = (STATE.data.positions || []).filter(p => potMatches(p.pot));
-  const posTotal = positions.reduce((s, p) => s + p.marketValue, 0);
+  const positions = (STATE.data.positions || []).filter(p => potMatches(p.pot))
+    .map(p => ({ ...p, liveValue: currentValueFor(p), isLive: livePriceFor(p) != null }));
+  const posTotal = positions.reduce((s, p) => s + p.liveValue, 0);
   const costTotal = positions.reduce((s, p) => s + p.totalCost, 0);
   const total = cashTotal + posTotal;
   const gain = posTotal - costTotal;
   const gainPct = costTotal > 0 ? (gain / costTotal) * 100 : 0;
 
   const byClass = { cash: cashTotal };
-  for (const p of positions) byClass[p.assetClass] = (byClass[p.assetClass] || 0) + p.marketValue;
+  for (const p of positions) byClass[p.assetClass] = (byClass[p.assetClass] || 0) + p.liveValue;
 
   return { accounts, positions, cashTotal, posTotal, total, gain, gainPct, byClass };
 }
@@ -194,9 +247,18 @@ function renderOverzicht() {
 
   document.getElementById('heroAmount').innerHTML = formatMoneyBig(t.total);
   const pillClass = t.gain >= 0 ? 'gain' : 'loss';
+  const anyLive = t.positions.some(p => p.isLive);
+  let priceMeta;
+  if (STATE.pricesStatus === 'loading' && !anyLive) priceMeta = 'koersen laden…';
+  else if (anyLive) {
+    const latest = Math.max(...t.positions.filter(p => p.isLive).map(p => STATE.livePrices[p.ticker].time));
+    priceMeta = `koersen van ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`;
+  } else priceMeta = `live koersen niet beschikbaar · laatst gekende waarde (${STATE.data.meta?.baselineDate || '—'})`;
   document.getElementById('heroMeta').innerHTML =
     `<span class="pill ${pillClass}">${t.gain >= 0 ? '▲' : '▼'} ${fmtSigned(t.gain)} (${fmtPct(t.gainPct)})</span>
-     <span style="margin-left:8px">op belegde posities · data van ${STATE.data.meta?.baselineDate || '—'}</span>`;
+     <span style="margin-left:8px">op belegde posities · ${priceMeta}</span>
+     <button class="icon-btn" id="btnRefreshPrices" title="Koersen verversen" style="width:28px;height:28px;margin-left:6px;vertical-align:middle">↻</button>`;
+  document.getElementById('btnRefreshPrices')?.addEventListener('click', refreshLivePrices);
 
   // allocatie
   const classes = Object.entries(t.byClass).filter(([, v]) => v > 0.004);
@@ -225,18 +287,18 @@ function renderOverzicht() {
   const posEl = document.getElementById('positionsList');
   posEl.innerHTML = '';
   for (const p of t.positions) {
-    const gain = p.marketValue - p.totalCost;
+    const gain = p.liveValue - p.totalCost;
     const gainPct = p.totalCost > 0 ? (gain / p.totalCost) * 100 : 0;
     const colorVar = `var(${ASSET_COLOR_VAR[p.assetClass] || '--text-3'})`;
     const row = document.createElement('div');
     row.className = 'row';
     row.innerHTML = `<span class="row-dot" style="background:${colorVar}"></span>
       <div class="row-main">
-        <div class="row-name">${p.name}</div>
+        <div class="row-name">${p.name}${p.isLive ? ' <span class="pill" style="padding:1px 6px;font-size:10px" title="Live koers">live</span>' : ''}</div>
         <div class="row-sub">${p.ticker} · ${p.shares.toLocaleString('nl-BE')} st. · GAK ${p.avgCost.toFixed(4)}</div>
       </div>
       <div class="row-value">
-        <div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(p.marketValue)}</div>
+        <div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(p.liveValue)}</div>
         <span class="pill ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</span>
       </div>`;
     posEl.appendChild(row);
