@@ -1197,54 +1197,80 @@ function parseNum(s) {
 const NUM = '[-−]?€?\\s?\\d[\\d.,]*';
 function findAfter(text, labels) {
   for (const l of labels) {
-    const m = text.match(new RegExp('(?:' + l + ')[^\\n\\d€-]{0,40}(' + NUM + ')', 'i'));
-    if (m) return parseNum(m[1]);
+    const m = text.match(new RegExp('(?:' + l + ')[^\\n\\d€-]{0,40}(' + NUM + ')(?![\\d.,]*\\s?%)', 'i'));
+    if (m) { const v = parseNum(m[1].replace('−', '-')); return v == null ? null : Math.abs(v); }
   }
   return null;
 }
+const MAANDEN = { jan: 1, feb: 2, mrt: 3, maa: 3, mar: 3, apr: 4, mei: 5, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, okt: 10, oct: 10, nov: 11, dec: 12 };
 function parseTradeText(text) {
-  const t = text.replace(/\r/g, '').replace(/[ \t]+/g, ' ');
+  const t = text.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\b([A-Z])\$(?=\d{6})/g, '$1S').replace(/\b([A-Z]{2})O(?=\d)/g, '$1' + '0');
   const r = { raw: t };
   if (/\b(verkoop|verkocht|verkopen|sell|sold|vente)\b/i.test(t)) r.type = 'sell';
   else if (/\b(koop|aankoop|gekocht|buy|bought|achat)\b/i.test(t)) r.type = 'buy';
-  const d = t.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](20\d{2})\b/) || null;
-  const di = t.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (di) r.date = `${di[1]}-${di[2]}-${di[3]}`;
-  else if (d) r.date = `${d[3]}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}`;
+  // alle datums verzamelen en de vroegste nemen (een rapport-/afdrukdatum ligt altijd later)
+  const dates = [];
+  for (const m of t.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) dates.push(`${m[1]}-${m[2]}-${m[3]}`);
+  for (const m of t.matchAll(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](20\d{2})\b/g)) dates.push(`${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`);
+  for (const m of t.matchAll(/\b(\d{1,2})[\s\-.\/]([a-z]{3})[a-z]*\.?[\s\-.\/](20\d{2})\b/gi)) { const mo = MAANDEN[m[2].toLowerCase()]; if (mo) dates.push(`${m[3]}-${String(mo).padStart(2, '0')}-${m[1].padStart(2, '0')}`); }
+  const valid = dates.filter(x => !isNaN(new Date(x)));
+  if (valid.length) r.date = valid.sort()[0];
   const isin = t.match(/\b([A-Z]{2}[A-Z0-9]{9}\d)\b/); if (isin) r.isin = isin[1];
-  const qx = t.match(/(\d[\d.,]*)\s*[x×]\s*€?\s*(\d[\d.,]*)/i);
+  const qx = t.match(/(\d[\d.,]*)\s*(?:[x×]|@)\s*€?\s*(\d[\d.,]*)/i);
   if (qx) { r.qty = parseNum(qx[1]); r.price = parseNum(qx[2]); }
   r.qty = findAfter(t, ['totale hoeveelheid', 'hoeveelheid', 'aantal', 'quantity', 'stuks', 'quantité']) ?? r.qty;
   if (r.qty == null) { const m = t.match(/\b(?:aankoop|verkoop|koop|buy|sell|bought|sold)\s+(\d[\d.,]*)\s+(?:st\.?\s+|stuks\s+)?[A-Za-z]/i); if (m) r.qty = parseNum(m[1]); }
   r.price = findAfter(t, ['koers', 'prijs per', 'uitvoeringsprijs', 'price', 'cours']) ?? r.price;
-  r.total = findAfter(t, ['totaal', 'netto bedrag', 'te betalen', 'nettobedrag', 'total', 'montant net', 'bedrag']);
-  const comm = findAfter(t, ['commissie', 'makelaarsloon', 'kosten', 'commission', 'fee']);
-  const tob = findAfter(t, ['beurstaks', 'taks op beursverrichtingen', 'tob', 'stock exchange tax']);
-  if (comm != null || tob != null) r.fees = Math.abs(comm || 0) + Math.abs(tob || 0);
-  if (r.total == null) { // labels en waarden staan vaak in aparte blokken: neem het grootste €-bedrag
-    const eur = [...t.matchAll(/€\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(?:€|EUR)\b/g)].map(m => parseNum(m[1] || m[2])).filter(v => v > 0);
-    if (eur.length) r.total = Math.max(...eur);
-  }
-  if (r.total != null) r.total = Math.abs(r.total);
-  if (/saxo/i.test(t)) r.broker = 'saxo'; else if (/trade ?republic/i.test(t)) r.broker = 'traderepublic';
-  else if (/medirect/i.test(t) || (/naam rekening/i.test(t) && /account number/i.test(t))) r.broker = 'medirect'; else if (/crelan/i.test(t)) r.broker = 'crelan'; else if (/belfius/i.test(t)) r.broker = 'belfius';
-  // MeDirect: rekening "Gezin" = Gezin-pot, rekening "Beleggingen" = Mijn-pot
+  // bedragen waarvan het label op dezelfde regel staat (PDF)
+  const lTotal = findAfter(t, ['totaal', 'nettobedrag', 'netto bedrag', 'te betalen', 'total', 'montant net']);
+  const lGross = findAfter(t, ['aandeelbedrag', 'brutobedrag', 'bruto bedrag', 'waarde transactie']);
+  const lCosts = findAfter(t, ['totale kosten', 'kosten totaal', 'total costs']);
+  const comm = findAfter(t, ['commissie', 'makelaarsloon', 'commission', 'transactiekosten']);
+  const tob = findAfter(t, ['beurstaks[^\\n]*?%?', 'taks op beursverrichtingen', 'tob\\b', 'stock exchange tax']);
+  if (/saxo/i.test(t) || /klant-?id/i.test(t) || /aandeelbedrag|boekingsbedrag/i.test(t)) r.broker = 'saxo';
+  else if (/trade ?republic/i.test(t)) r.broker = 'traderepublic';
+  else if (/medirect/i.test(t) || (/naam rekening/i.test(t) && /account number/i.test(t))) r.broker = 'medirect';
+  else if (/crelan/i.test(t)) r.broker = 'crelan'; else if (/belfius/i.test(t)) r.broker = 'belfius';
   if (r.broker === 'medirect') { if (/\bgezin\b/i.test(t)) r.pot = 'gezin'; else if (/\bbeleggingen\b/i.test(t)) r.pot = 'mijn'; }
   if (['saxo', 'traderepublic', 'belfius'].includes(r.broker)) r.pot = 'mijn';
   const acc = t.match(/\b(\d[\d ]{8,}\d)\b/g);
   const accNo = (acc || []).map(a => a.replace(/\s/g, '')).find(a => a.length >= 10 && a.length <= 20);
-  r.hint = [r.broker || '', accNo ? accNo.slice(-4) : '', (t.match(/naam rekening\s*([A-Za-z]+)/i) || [])[1] || ''].join('|');
-  // ontbrekende waarde afleiden + koers corrigeren als die afgerond getoond wordt
-  if (r.qty > 0 && r.total > 0) {
-    const sign = r.type === 'sell' ? -1 : 1;
-    if (r.price > 0 && r.fees == null) {
-      const f = sign * (r.total - r.qty * r.price);
-      if (f >= 0 && f < r.total * 0.02) r.fees = Math.round(f * 100) / 100;
-      else { r.price = +(r.total / r.qty).toFixed(6); r.fees = 0; r.priceDerived = true; }
-    } else if (!(r.price > 0)) { r.fees = r.fees || 0; r.price = +((r.total - sign * r.fees) / r.qty).toFixed(6); r.priceDerived = true; }
+  r.hint = [r.broker || '', accNo ? accNo.slice(-4) : ''].join('|');
+
+  // alle bedragen in de tekst (labels en waarden staan in screenshots vaak in aparte blokken)
+  const amounts = [...new Set([...t.matchAll(/€\s?-?(\d[\d.,]*\d|\d)|-?(\d[\d.,]*\d|\d)\s?(?:€|EUR)\b/g)].map(m => parseNum(m[1] || m[2])).filter(v => v > 0))];
+  const near = (a, b, tol) => Math.abs(a - b) <= tol;
+  if (r.price > 0) for (let i = amounts.length - 1; i >= 0; i--) if (Math.abs(amounts[i] - r.price) < 1e-9) amounts.splice(i, 1);
+  const sign = r.type === 'sell' ? -1 : 1;
+  let gross = lGross, total = lTotal, fees = lCosts ?? ((comm != null || tob != null) ? Math.abs(comm || 0) + Math.abs(tob || 0) : null);
+  if (r.qty > 0 && r.price > 0 && gross == null) {
+    const G = r.qty * r.price;
+    gross = amounts.find(a => near(a, G, Math.max(0.05, G * 0.003))) ?? null;
+    if (gross == null && total == null) gross = G;
   }
+  if (gross != null && total == null && fees == null) {
+    const others = amounts.filter(a => !near(a, gross, 0.005));
+    const big = others.filter(a => a > gross * 0.5 && a < gross * 1.5);
+    if (big.length) total = big.sort((a, b) => Math.abs(a - gross) - Math.abs(b - gross))[0];
+    else {
+      const small = others.filter(a => a < gross * 0.05);
+      if (small.length) {
+        const mx = Math.max(...small), rest = small.filter(a => a !== mx).reduce((x, y) => x + y, 0);
+        fees = small.length > 1 && near(mx, rest, 0.011) ? mx : small.reduce((x, y) => x + y, 0);
+      }
+    }
+  }
+  if (total == null && gross == null && amounts.length) total = Math.max(...amounts);
+  if (gross != null && total == null && fees == null) { total = gross; fees = 0; }
+  if (total != null) total = Math.abs(total);
+  if (gross != null && total != null && fees == null) fees = Math.round(sign * (total - gross) * 100) / 100;
+  if (gross != null && fees != null && total == null) total = Math.round((gross + sign * fees) * 100) / 100;
+  if (fees != null && fees < 0) { gross = total; fees = 0; } // getoonde koers afgerond → kosten zitten al in het totaal
+  if (r.qty > 0 && gross > 0) { const p = +(gross / r.qty).toFixed(6); if (!(r.price > 0) || Math.abs(p - r.price) > 1e-9) r.priceDerived = true; r.price = p; }
+  else if (r.qty > 0 && total > 0 && !(r.price > 0)) { r.price = +((total - sign * (fees || 0)) / r.qty).toFixed(6); r.priceDerived = true; }
+  r.total = total; r.fees = fees == null ? null : Math.round(fees * 100) / 100;
   if (r.qty > 0 && r.price > 0 && r.total > 0) {
-    const calc = r.qty * r.price + (r.type === 'sell' ? -1 : 1) * (r.fees || 0);
+    const calc = r.qty * r.price + sign * (r.fees || 0);
     r.mismatch = Math.abs(calc - r.total) > 0.05 ? calc : null;
   }
   r.text = t.toLowerCase();
@@ -1280,7 +1306,7 @@ function openLogDrawer() {
     <div class="drawer-body">
       <div id="step1">
         <label class="btn btn-full doc-btn" for="lDoc">📄 Uit PDF of screenshot</label>
-        <input type="file" id="lDoc" accept="image/*,application/pdf" hidden>
+        <input type="file" id="lDoc" accept="image/*,application/pdf" multiple hidden>
         <div id="lDocStatus" class="doc-status" hidden></div>
         <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Cash</button></div>
         <div class="field"><label>Positie</label>
@@ -1355,12 +1381,13 @@ function openLogDrawer() {
   const docStatus = document.getElementById('lDocStatus');
   const mark = (el) => { el.classList.add('doc-filled'); };
   document.getElementById('lDoc').addEventListener('change', async (ev) => {
-    const file = ev.target.files[0]; ev.target.value = '';
-    if (!file) return;
+    const files = [...ev.target.files]; ev.target.value = '';
+    if (!files.length) return;
     docStatus.hidden = false; docStatus.className = 'doc-status';
     drawerEl.querySelectorAll('.doc-filled').forEach(e => e.classList.remove('doc-filled'));
     try {
-      const text = await extractDocText(file, (m) => { docStatus.textContent = m; });
+      let text = '';
+      for (const [i, f] of files.entries()) text += '\n' + await extractDocText(f, (m) => { docStatus.textContent = m + (files.length > 1 ? ` (${i + 1}/${files.length})` : ''); });
       const r = parseTradeText(text);
       const notes = [];
       if (r.type) { const b = drawerEl.querySelector(`#buySell [data-t="${r.type}"]`); b.click(); mark(b); }
