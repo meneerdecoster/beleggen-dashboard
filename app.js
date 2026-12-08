@@ -33,6 +33,8 @@ const ASSET_COLOR_VAR = { cash: "--c-cash", bitcoin: "--c-bitcoin", etf: "--c-et
 const fmtEUR = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' });
 const fmtPct = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1).replace('.', ',') + '%';
 const fmtSigned = (v) => (v >= 0 ? '+' : '−') + fmtEUR.format(Math.abs(v));
+const fmtPctPlain = (v) => v.toFixed(1).replace('.', ',') + '%';
+const fmtNum = (v, min = 2, max = 4) => v.toLocaleString('nl-BE', { minimumFractionDigits: min, maximumFractionDigits: max });
 const fmtDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString('nl-BE', { day: '2-digit', month: 'short', year: 'numeric' });
 
 let STATE = {
@@ -154,8 +156,9 @@ async function maybeOfferFaceIdSetup() {
 }
 
 document.getElementById('btnFaceId').addEventListener('click', async () => {
+  closeMenu();
   if (hasFaceId()) {
-    if (confirm('Face ID staat aan voor dit toestel. Uitzetten?')) { disableFaceId(); toast('Face ID uitgezet voor dit toestel'); }
+    if (confirm('Face ID staat aan voor dit toestel. Uitzetten?')) { disableFaceId(); toast('Face ID uitgezet voor dit toestel'); updateChrome(); }
     return;
   }
   if (!webAuthnSupported()) { alert('Dit toestel/deze browser ondersteunt geen Face ID/Touch ID via het web.'); return; }
@@ -183,7 +186,7 @@ async function runFaceIdGate() {
     } catch (e) {
       errEl.textContent = 'Face ID mislukt of geannuleerd. Probeer opnieuw.';
     } finally {
-      document.getElementById('faceidUnlockBtn').textContent = '🔒 Ontgrendel met Face ID';
+      document.getElementById('faceidUnlockBtn').textContent = 'Ontgrendel met Face ID';
     }
   }
   document.getElementById('faceidUnlockBtn').addEventListener('click', () => attempt(false));
@@ -358,20 +361,24 @@ function renderPendingBanner() {
 function renderOverzicht() {
   const t = computeTotals();
 
+  document.getElementById('heroLabel').textContent = 'Totaal vermogen' + (POT_SUFFIX[STATE.pot] || '');
   document.getElementById('heroAmount').innerHTML = formatMoneyBig(t.total);
   const pillClass = t.gain >= 0 ? 'gain' : 'loss';
+  const blurCls = STATE.privacy ? 'num-blur' : '';
+  document.getElementById('heroGain').innerHTML =
+    `<span class="pill ${pillClass}"><span class="${blurCls}">${fmtSigned(t.gain)}</span>&nbsp;(${fmtPct(t.gainPct)})</span>
+     <span class="hero-gain-label">ongerealiseerd op beleggingen</span>`;
   const anyLive = t.positions.some(p => p.isLive);
-  let priceMeta;
-  if (STATE.pricesStatus === 'loading' && !anyLive) priceMeta = 'koersen laden…';
+  let status, statusCls;
+  if (STATE.pricesStatus === 'loading' && !anyLive) { status = 'Koersen laden…'; statusCls = 'is-loading'; }
   else if (anyLive) {
     const latest = Math.max(...t.positions.filter(p => p.isLive).map(p => STATE.livePrices[p.ticker].time));
-    priceMeta = `koersen van ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`;
-  } else priceMeta = `live koersen niet beschikbaar · laatst gekende waarde (${STATE.data.meta?.baselineDate || '—'})`;
-  document.getElementById('heroMeta').innerHTML =
-    `<span class="pill ${pillClass}">${t.gain >= 0 ? '▲' : '▼'} ${fmtSigned(t.gain)} (${fmtPct(t.gainPct)})</span>
-     <span style="margin-left:8px">op belegde posities · ${priceMeta}</span>
-     <button class="icon-btn" id="btnRefreshPrices" title="Koersen verversen" style="width:28px;height:28px;margin-left:6px;vertical-align:middle">↻</button>`;
-  document.getElementById('btnRefreshPrices')?.addEventListener('click', refreshLivePrices);
+    status = `Live koersen · ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`; statusCls = 'is-live';
+  } else {
+    const bd = STATE.data.meta?.baselineDate;
+    status = `Laatst gekende waarde${bd ? ' · ' + fmtDate(bd) : ''}`; statusCls = 'is-stale';
+  }
+  document.getElementById('heroStatus').innerHTML = `<span class="status-dot ${statusCls}"></span>${status}`;
 
   // allocatie
   const classes = Object.entries(t.byClass).filter(([, v]) => v > 0.004);
@@ -392,7 +399,7 @@ function renderOverzicht() {
     row.innerHTML = `<span class="alloc-dot" style="background:${colorVar}"></span>
       <span>${ASSET_LABELS[cls] || cls}</span>
       <span class="alloc-amt num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(val)}</span>
-      <span class="alloc-pct">${pct.toFixed(1)}%</span>`;
+      <span class="alloc-pct num">${fmtPctPlain(pct)}</span>`;
     legendEl.appendChild(row);
   }
 
@@ -407,12 +414,12 @@ function renderOverzicht() {
     row.className = 'row';
     row.innerHTML = `<span class="row-dot" style="background:${colorVar}"></span>
       <div class="row-main">
-        <div class="row-name">${p.name}${p.isLive ? ' <span class="pill" style="padding:1px 6px;font-size:10px" title="Live koers">live</span>' : ''}</div>
-        <div class="row-sub">${p.ticker} · ${p.shares.toLocaleString('nl-BE')} st. · GAK ${p.avgCost.toFixed(4)}</div>
+        <div class="row-name">${p.name}</div>
+        <div class="row-sub">${p.ticker} · ${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${p.isLive ? ' · <span class="live-tag">live</span>' : ''}</div>
       </div>
       <div class="row-value">
         <div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(p.liveValue)}</div>
-        <span class="pill ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</span>
+        <div class="row-gain ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</div>
       </div>`;
     posEl.appendChild(row);
   }
@@ -423,7 +430,7 @@ function renderOverzicht() {
 
   // recent
   const recentEl = document.getElementById('recentList');
-  const recent = [...(STATE.data.transactions || [])].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  const recent = [...(STATE.data.transactions || [])].filter(txPotMatches).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
   recentEl.innerHTML = recent.length ? '' : '<div class="row-sub">Nog geen transacties.</div>';
   for (const tx of recent) recentEl.appendChild(renderTxRow(tx, true));
 }
@@ -488,7 +495,7 @@ function txIcon(type) {
   if (type === 'transfer') return '⇄';
   if (type === 'buy') return '↓';
   if (type === 'sell') return '↑';
-  if (type === 'delete') return '🗑';
+  if (type === 'delete') return ICONS.trash;
   return '+';
 }
 function txDescription(tx) {
@@ -517,32 +524,155 @@ function renderTxRow(tx, compact) {
   return row;
 }
 
+
+// ---------- Momentopnamen per pot ----------
+// Bitcoin en zilver horen bij 'Mijn'.
+function snapValue(s, pot = STATE.pot) {
+  const mijn = (s.mijnEtf || 0) + (s.zilver || 0) + (s.bitcoin || 0) + (s.mijnCash || 0);
+  const gezin = (s.gezinEtf || 0) + (s.gezinCash || 0);
+  if (pot === 'mijn') return mijn;
+  if (pot === 'gezin') return gezin;
+  return typeof s.totaal === 'number' ? s.totaal : mijn + gezin;
+}
+function txPotMatches(tx) {
+  if (STATE.pot === 'alles') return true;
+  if (tx.type === 'transfer') return tx.from?.pot === STATE.pot || tx.to?.pot === STATE.pot;
+  if (tx.type === 'delete') return true;
+  return !tx.pot || tx.pot === STATE.pot;
+}
+const POT_SUFFIX = { alles: '', mijn: ' · Mijn', gezin: ' · Gezin' };
+
+// ---------- Historiek-grafiek (vermogen per momentopname, volgens Alles/Mijn/Gezin) ----------
+function niceTicks(lo, hi, n) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const raw = (hi - lo) / (n - 1);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(st => st >= raw);
+  const start = Math.floor(lo / step) * step, end = Math.ceil(hi / step) * step;
+  const out = [];
+  for (let v = start; v <= end + step / 2; v += step) out.push(v);
+  return out;
+}
+const fmtCompactEUR = (v) => '€ ' + new Intl.NumberFormat('nl-BE', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+const fmtShortDate = (iso) => {
+  const d = new Date(iso + 'T00:00:00');
+  return d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short' }) + " '" + String(d.getFullYear()).slice(2);
+};
+
+function renderSnapshotChart() {
+  const wrap = document.getElementById('snapshotChart');
+  const head = document.getElementById('snapshotChartHead');
+  const snaps = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date))
+    .map(x => ({ ...x, v: snapValue(x) }));
+  const blur = STATE.privacy ? 'num-blur' : '';
+  document.getElementById('chartTitle').textContent = 'Evolutie' + (POT_SUFFIX[STATE.pot] || '');
+  if (snaps.length < 2) {
+    head.innerHTML = '';
+    wrap.innerHTML = '<div class="chart-empty">Vanaf twee momentopnamen verschijnt hier de evolutie.</div>';
+    return;
+  }
+  const first = snaps[0], last = snaps[snaps.length - 1];
+  const diff = last.v - first.v;
+  const diffPct = first.v ? (diff / first.v) * 100 : 0;
+  head.innerHTML = `<div class="chart-head-amount num ${blur}">${fmtEUR.format(last.v)}</div>
+    <div class="chart-head-meta"><span class="pill ${diff >= 0 ? 'gain' : 'loss'}"><span class="${blur}">${fmtSigned(diff)}</span>&nbsp;(${fmtPct(diffPct)})</span>
+    <span>sinds ${fmtDate(first.date)}</span></div>`;
+
+  const W = Math.max(wrap.clientWidth, 260), H = 200;
+  const pad = { t: 10, r: 8, b: 26, l: 56 };
+  const ts = snaps.map(x => new Date(x.date + 'T00:00:00').getTime());
+  const t0 = ts[0], t1 = ts[ts.length - 1];
+  const vals = snaps.map(x => x.v);
+  const ticks = niceTicks(Math.min(...vals), Math.max(...vals), 4);
+  const lo = ticks[0], hi = ticks[ticks.length - 1];
+  const X = (t) => pad.l + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (W - pad.l - pad.r);
+  const Y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const pts = snaps.map((x, i) => ({ x: X(ts[i]), y: Y(x.v), s: x, i }));
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Evolutie vermogen van ${fmtDate(first.date)} tot ${fmtDate(last.date)}">
+    <defs><linearGradient id="chartAreaGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" class="chart-grad-top"/><stop offset="1" class="chart-grad-bottom"/></linearGradient></defs>`;
+  for (const v of ticks) {
+    const y = Y(v);
+    svg += `<line class="chart-grid-line" x1="${pad.l}" x2="${W - pad.r}" y1="${y}" y2="${y}"/>`;
+    svg += `<text class="chart-axis-label ${blur}" x="${pad.l - 8}" y="${y + 4}" text-anchor="end">${fmtCompactEUR(v)}</text>`;
+  }
+  // x-labels: eerste, laatste en tussenliggende als er plaats is
+  const labelIdx = [0];
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (pts[i].x - pts[labelIdx[labelIdx.length - 1]].x > 80 && pts[pts.length - 1].x - pts[i].x > 80) labelIdx.push(i);
+  }
+  labelIdx.push(pts.length - 1);
+  for (const i of labelIdx) {
+    const anchor = i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle';
+    svg += `<text class="chart-axis-label" x="${pts[i].x}" y="${H - 6}" text-anchor="${anchor}">${fmtShortDate(pts[i].s.date)}</text>`;
+  }
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const base = H - pad.b;
+  svg += `<path class="chart-area" d="${line} L${pts[pts.length - 1].x.toFixed(1)},${base} L${pts[0].x.toFixed(1)},${base} Z"/>`;
+  svg += `<path class="chart-line" d="${line}"/>`;
+  svg += `<line class="chart-crosshair" id="chartCross" x1="0" x2="0" y1="${pad.t}" y2="${base}"/>`;
+  if (pts.length <= 36) for (const p of pts) svg += `<circle class="chart-dot" data-i="${p.i}" cx="${p.x}" cy="${p.y}" r="4"/>`;
+  svg += `<circle class="chart-dot is-active" id="chartActive" cx="-20" cy="-20" r="5"/>`;
+  svg += `<rect class="chart-hit" x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent"/>`;
+  svg += `</svg><div class="chart-tooltip" id="chartTip"></div>`;
+  wrap.innerHTML = svg;
+
+  const svgEl = wrap.querySelector('svg');
+  const cross = wrap.querySelector('#chartCross');
+  const act = wrap.querySelector('#chartActive');
+  const tip = wrap.querySelector('#chartTip');
+  function show(clientX) {
+    const r = svgEl.getBoundingClientRect();
+    const mx = (clientX - r.left) * (W / r.width);
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(p.x - mx) < Math.abs(best.x - mx)) best = p;
+    cross.setAttribute('x1', best.x); cross.setAttribute('x2', best.x); cross.style.opacity = 1;
+    act.setAttribute('cx', best.x); act.setAttribute('cy', best.y);
+    const prev = best.i > 0 ? snaps[best.i - 1] : null;
+    const ch = prev ? best.s.v - prev.v : null;
+    tip.innerHTML = `<div class="ttl-date">${fmtDate(best.s.date)}</div>
+      <div class="ttl-val num ${blur}">${fmtEUR.format(best.s.v)}</div>
+      ${prev ? `<div class="ttl-chg ${ch >= 0 ? 'gain' : 'loss'}"><span class="${blur}">${fmtSigned(ch)}</span> t.o.v. vorige</div>` : ''}`;
+    const tw = tip.offsetWidth || 140;
+    const left = Math.min(Math.max(best.x * (r.width / W), tw / 2), r.width - tw / 2);
+    tip.style.left = left + 'px';
+    tip.style.top = (best.y * (r.height / H)) + 'px';
+    tip.style.opacity = 1;
+  }
+  function hide() { cross.style.opacity = 0; act.setAttribute('cx', -20); tip.style.opacity = 0; }
+  svgEl.addEventListener('pointermove', (e) => show(e.clientX));
+  svgEl.addEventListener('pointerdown', (e) => show(e.clientX));
+  svgEl.addEventListener('pointerleave', hide);
+}
+
 // ---------- Historiek ----------
 let histFilterType = 'alles';
 function renderSnapshotTable() {
   const el = document.getElementById('snapshotTable');
   const snaps = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
   if (snaps.length === 0) { el.innerHTML = '<tbody><tr><td class="row-sub">Nog geen momentopnamen.</td></tr></tbody>'; return; }
-  let html = `<thead><tr><th style="text-align:left">Datum</th><th>Mijn ETF's</th><th>Gezin ETF's</th><th>Zilver</th><th>Bitcoin</th><th>Mijn cash</th><th>Gezin cash</th><th>Totaal</th><th>Groei</th></tr></thead><tbody>`;
-  for (const s of snaps) {
-    const blur = STATE.privacy ? 'num-blur' : '';
-    html += `<tr>
-      <td style="text-align:left">${fmtDate(s.date)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.mijnEtf)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.gezinEtf)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.zilver)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.bitcoin)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.mijnCash)}</td>
-      <td class="num ${blur}">${fmtEUR.format(s.gezinCash)}</td>
-      <td class="num ${blur}" style="font-weight:600">${fmtEUR.format(s.totaal)}</td>
-      <td><span class="pill ${s.groeiPct >= 0 ? 'gain' : 'loss'}">${fmtPct(s.groeiPct)}</span></td>
-    </tr>`;
+  const COLS = {
+    alles: [['Mijn ETF\'s', 'mijnEtf'], ['Gezin ETF\'s', 'gezinEtf'], ['Zilver', 'zilver'], ['Bitcoin', 'bitcoin'], ['Mijn cash', 'mijnCash'], ['Gezin cash', 'gezinCash']],
+    mijn: [['ETF\'s', 'mijnEtf'], ['Zilver', 'zilver'], ['Bitcoin', 'bitcoin'], ['Cash', 'mijnCash']],
+    gezin: [['ETF\'s', 'gezinEtf'], ['Cash', 'gezinCash']],
+  }[STATE.pot] || [];
+  const base = snapValue(snaps[0]);
+  const blur = STATE.privacy ? 'num-blur' : '';
+  let html = `<thead><tr><th>Datum</th>${COLS.map(c => `<th>${c[0]}</th>`).join('')}<th>Totaal</th><th>Groei</th></tr></thead><tbody>`;
+  for (const s of [...snaps].reverse()) {
+    const v = snapValue(s);
+    const g = base ? (v / base - 1) * 100 : 0;
+    html += `<tr><td>${fmtDate(s.date)}</td>
+      ${COLS.map(c => `<td class="num ${blur}">${fmtEUR.format(s[c[1]] || 0)}</td>`).join('')}
+      <td class="num ${blur}" style="font-weight:600">${fmtEUR.format(v)}</td>
+      <td><span class="pill ${g >= 0 ? 'gain' : 'loss'}">${fmtPct(g)}</span></td></tr>`;
   }
-  html += '</tbody>';
-  el.innerHTML = html;
+  el.innerHTML = html + '</tbody>';
 }
 
 function renderHistoriek() {
+  renderSnapshotChart();
   renderSnapshotTable();
   const filtersEl = document.getElementById('histFilters');
   const types = [['alles', 'Alles'], ['transfer', 'Verplaatsing'], ['buy', 'Koop'], ['sell', 'Verkoop']];
@@ -557,15 +687,15 @@ function renderHistoriek() {
   listEl.innerHTML = '';
 
   // openstaande verzoeken bovenaan
-  for (const p of STATE.pending) {
+  for (const p of STATE.pending.filter(txPotMatches)) {
     const div = document.createElement('div');
     div.className = 'hist-row is-pending';
     div.innerHTML = `<span class="hist-date">${fmtDate(p.date || new Date().toISOString().slice(0,10))}</span>
-      <span class="hist-icon">${p.type === 'delete' ? '🗑' : txIcon(p.type)}</span>
+      <span class="hist-icon">${p.type === 'delete' ? ICONS.trash : txIcon(p.type)}</span>
       <div><div class="row-name">${p.type === 'delete' ? 'Verwijdering: ' + p.targetId : txDescription(p)}</div>
-        <div class="hist-sub">${p.id}</div></div>
+        <div class="hist-sub">${fmtDate(p.date || new Date().toISOString().slice(0,10))} · ${p.id}</div></div>
       <span class="pill pending">Wacht op Claude</span>
-      <button class="icon-btn" data-undo="${p.id}" title="Ongedaan maken">↺</button>`;
+      <button class="icon-btn icon-btn-sm" data-undo="${p.id}" title="Ongedaan maken" aria-label="Ongedaan maken">${ICONS.undo}</button>`;
     listEl.appendChild(div);
   }
   listEl.querySelectorAll('[data-undo]').forEach(btn => btn.addEventListener('click', () => {
@@ -575,10 +705,11 @@ function renderHistoriek() {
   }));
 
   let txs = [...(STATE.data.transactions || [])];
+  txs = txs.filter(txPotMatches);
   if (histFilterType !== 'alles') txs = txs.filter(t => t.type === histFilterType);
   txs.sort((a, b) => b.date.localeCompare(a.date));
 
-  if (txs.length === 0 && STATE.pending.length === 0) {
+  if (txs.length === 0 && !STATE.pending.some(txPotMatches)) {
     listEl.innerHTML += '<div class="row-sub" style="padding:16px 0">Nog geen transacties.</div>';
     return;
   }
@@ -599,9 +730,9 @@ function renderHistoriek() {
     const amt = txAmountDisplay(tx);
     row.innerHTML = `<span class="hist-date">${fmtDate(tx.date)}</span>
       <span class="hist-icon">${txIcon(tx.type)}</span>
-      <div><div class="row-name">${txDescription(tx)}</div><div class="hist-sub">${tx.id}</div></div>
+      <div class="row-main"><div class="row-name">${txDescription(tx)}</div><div class="hist-sub">${fmtDate(tx.date)} · ${tx.id}</div></div>
       <div class="hist-amt num ${STATE.privacy ? 'num-blur' : ''}">${amt != null ? fmtSigned(amt) : ''}</div>
-      ${pendingDelete ? '<span class="pill pending" title="Verwijdering wacht op Claude">◷</span>' : `<button class="icon-btn" data-del="${tx.id}" title="Verwijderen">🗑</button>`}`;
+      ${pendingDelete ? '<span class="pill pending" title="Verwijdering wacht op Claude">◷</span>' : `<button class="icon-btn icon-btn-sm icon-btn-ghost" data-del="${tx.id}" title="Verwijderen" aria-label="Verwijderen">${ICONS.trash}</button>`}`;
     listEl.appendChild(row);
     if (!pendingDelete) {
       row.querySelector('[data-del]')?.addEventListener('click', () => showDeleteConfirm(row, tx));
@@ -869,6 +1000,28 @@ function showClaudeStep(req, hostEl) {
   root.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
 }
 
+// ---------- Iconen ----------
+const ICONS = {
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+  undo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg>',
+};
+
+function updateChrome() {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  document.getElementById('btnTheme').innerHTML = (isDark ? ICONS.sun : ICONS.moon) + (isDark ? 'Licht thema' : 'Donker thema');
+  document.getElementById('btnFaceId').innerHTML = ICONS.lock + (hasFaceId() ? 'Face ID uitzetten' : 'Face ID aanzetten');
+  const pb = document.getElementById('btnPrivacy');
+  pb.innerHTML = STATE.privacy ? ICONS.eyeOff : ICONS.eye;
+  pb.setAttribute('aria-pressed', STATE.privacy ? 'true' : 'false');
+  pb.classList.toggle('is-on', STATE.privacy);
+  pb.title = STATE.privacy ? 'Bedragen tonen (H)' : 'Bedragen verbergen (H)';
+}
+
 // ---------- Toast ----------
 function toast(msg) {
   const el = document.createElement('div');
@@ -895,29 +1048,58 @@ document.getElementById('btnTransfer').addEventListener('click', openTransferDra
 document.getElementById('btnTransferMobile').addEventListener('click', openTransferDrawer);
 document.getElementById('btnLog').addEventListener('click', openLogDrawer);
 document.getElementById('btnLogMobile').addEventListener('click', openLogDrawer);
-document.getElementById('btnPrivacy').addEventListener('click', () => { STATE.privacy = !STATE.privacy; render(); });
+function togglePrivacy() {
+  STATE.privacy = !STATE.privacy;
+  localStorage.setItem('vermogen_privacy', STATE.privacy ? '1' : '0');
+  updateChrome(); render();
+}
+document.getElementById('btnPrivacy').addEventListener('click', togglePrivacy);
 document.getElementById('btnTheme').addEventListener('click', () => {
   const root = document.documentElement;
   const cur = root.getAttribute('data-theme');
   const next = cur === 'dark' ? 'light' : 'dark';
   root.setAttribute('data-theme', next);
   localStorage.setItem('vermogen_theme', next);
+  closeMenu(); updateChrome();
+  if (STATE.route === 'historiek' && STATE.data) renderSnapshotChart();
 });
-document.getElementById('btnMenu').addEventListener('click', () => {
-  if (confirm('Token vergeten op dit toestel?')) { forgetToken(); location.reload(); }
+const menuPop = document.getElementById('menuPop');
+const menuBtn = document.getElementById('btnMenu');
+function closeMenu() { menuPop.hidden = true; menuBtn.setAttribute('aria-expanded', 'false'); }
+menuBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const open = menuPop.hidden;
+  menuPop.hidden = !open;
+  menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) updateChrome();
+});
+document.addEventListener('click', (e) => { if (!menuPop.hidden && !e.target.closest('.menu-wrap')) closeMenu(); });
+document.getElementById('btnForget').addEventListener('click', () => {
+  closeMenu();
+  if (confirm('Afmelden op dit toestel? Je moet daarna opnieuw je GitHub-token ingeven.')) { forgetToken(); location.reload(); }
 });
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-  if (e.key === 'h' || e.key === 'H') { STATE.privacy = !STATE.privacy; render(); }
+  if (e.key === 'h' || e.key === 'H') togglePrivacy();
   if (e.key === 'v' || e.key === 'V') openTransferDrawer();
   if (e.key === 'l' || e.key === 'L') openLogDrawer();
-  if (e.key === 'Escape') closeDrawer();
+  if (e.key === 'Escape') { closeDrawer(); closeMenu(); }
 });
 
 // init
 (function init() {
   const savedTheme = localStorage.getItem('vermogen_theme');
   if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+  STATE.privacy = localStorage.getItem('vermogen_privacy') === '1';
+  updateChrome();
+  // hoogte van de (sticky) topbar doorgeven aan CSS, voor sticky maandkoppen in de historiek
+  const topbar = document.querySelector('.topbar');
+  new ResizeObserver(() => document.documentElement.style.setProperty('--topbar-h', topbar.offsetHeight + 'px')).observe(topbar);
+  let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { if (STATE.route === 'historiek' && STATE.data) renderSnapshotChart(); }, 120); });
+  document.getElementById('btnRefreshPrices').addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.classList.add('is-spinning');
+    try { await refreshLivePrices(); } finally { b.classList.remove('is-spinning'); }
+  });
   STATE.route = location.hash.replace('#/', '') || 'overzicht';
   runFaceIdGate();
 })();

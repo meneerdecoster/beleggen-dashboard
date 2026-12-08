@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Vermogen">
 <meta name="theme-color" content="#0b0e14">
-<link rel="stylesheet" href="style.css?v=20261208c">
+<link rel="stylesheet" href="style.css?v=20261208d">
 <!-- Let op: verhoog de ?v=... achter style.css en app.js hieronder bij elke wijziging aan die bestanden,
      anders tonen toestellen (vooral de "Zet op beginscherm"-app) een verouderde cache-versie. -->
 </head>
@@ -24,7 +24,7 @@
     </div>
     <h1 class="unlock-title">Vergrendeld</h1>
     <p class="unlock-text" id="faceidText">Ontgrendel met Face ID om je vermogen te bekijken.</p>
-    <button class="btn btn-primary btn-full" id="faceidUnlockBtn">🔒 Ontgrendel met Face ID</button>
+    <button class="btn btn-primary btn-full" id="faceidUnlockBtn">Ontgrendel met Face ID</button>
     <div id="faceidError" class="err" style="margin-top:10px"></div>
   </div>
 </div>
@@ -84,10 +84,21 @@
       <div class="topbar-actions">
         <button class="btn btn-sm" id="btnTransfer">⇄ <span>Cash verplaatsen</span></button>
         <button class="btn btn-sm btn-primary" id="btnLog">+ <span>Transactie loggen</span></button>
-        <button class="icon-btn" id="btnPrivacy" title="Privacymodus (H)">👁</button>
-        <button class="icon-btn" id="btnTheme" title="Thema">🌓</button>
-        <button class="icon-btn" id="btnFaceId" title="Face ID instellen/uitzetten">🔒</button>
-        <button class="icon-btn" id="btnMenu" title="Meer">⋯</button>
+        <button class="icon-btn" id="btnPrivacy" title="Bedragen verbergen (H)" aria-label="Bedragen verbergen" aria-pressed="false"></button>
+        <div class="menu-wrap">
+          <button class="icon-btn" id="btnMenu" title="Meer" aria-label="Meer" aria-haspopup="true" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+          </button>
+          <div class="menu" id="menuPop" role="menu" hidden>
+            <button class="menu-item" id="btnTheme" role="menuitem"></button>
+            <button class="menu-item" id="btnFaceId" role="menuitem"></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item menu-item-danger" id="btnForget" role="menuitem">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              Afmelden op dit toestel
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -99,12 +110,14 @@
       <div class="grid">
         <div class="col-12 card">
           <div class="hero-top">
-            <div>
-              <div class="hero-label">Totaal vermogen</div>
-              <div class="hero-amount num" id="heroAmount">—</div>
-              <div class="hero-meta" id="heroMeta"></div>
-            </div>
+            <div class="hero-label" id="heroLabel">Totaal vermogen</div>
+            <button class="icon-btn icon-btn-sm" id="btnRefreshPrices" title="Koersen verversen" aria-label="Koersen verversen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
           </div>
+          <div class="hero-amount num" id="heroAmount">—</div>
+          <div class="hero-gain" id="heroGain"></div>
+          <div class="hero-status" id="heroStatus"></div>
         </div>
 
         <div class="col-5 card">
@@ -120,7 +133,7 @@
 
         <div class="col-12 card">
           <div class="section-title">Cash per rekening</div>
-          <div style="overflow-x:auto">
+          <div class="table-scroll">
             <table class="cash-table" id="cashTable"></table>
           </div>
         </div>
@@ -128,17 +141,22 @@
         <div class="col-12 card">
           <div class="section-title">Recent</div>
           <div class="row-list" id="recentList"></div>
-          <div style="margin-top:12px"><a href="#/historiek">Alle transacties →</a></div>
+          <a class="card-link" href="#/historiek">Alle transacties →</a>
         </div>
       </div>
     </section>
 
     <section id="route-historiek" hidden>
       <div class="card">
-        <div class="section-title">Historisch overzicht</div>
-        <p class="hero-meta" style="margin:-8px 0 16px">Op de 1e van elke maand wordt hier een vaste momentopname toegevoegd. Eerder toegevoegde momentopnamen wijzigen nadien niet meer.</p>
-        <div style="overflow-x:auto">
-          <table class="cash-table" id="snapshotTable"></table>
+        <div class="section-title" id="chartTitle">Evolutie</div>
+        <div class="chart-head" id="snapshotChartHead"></div>
+        <div class="chart-wrap" id="snapshotChart"></div>
+        <div class="subsection">
+          <div class="subsection-title">Momentopnamen</div>
+          <p class="subsection-text">Op de 1e van elke maand komt er een vaste momentopname bij. Eerdere momentopnamen wijzigen nadien niet meer.</p>
+          <div class="table-scroll">
+            <table class="cash-table snap-table" id="snapshotTable"></table>
+          </div>
         </div>
       </div>
       <div class="card">
@@ -150,8 +168,8 @@
   </main>
 
   <div class="bottom-actions">
-    <button class="btn" id="btnTransferMobile">⇄ Verplaatsen</button>
-    <button class="btn btn-primary" id="btnLogMobile">+ Loggen</button>
+    <button class="btn" id="btnTransferMobile">⇄ Cash verplaatsen</button>
+    <button class="btn btn-primary" id="btnLogMobile">+ Transactie</button>
   </div>
 </div>
 
@@ -160,6 +178,6 @@
 <aside class="drawer" id="drawer"></aside>
 <div class="toast-wrap" id="toastWrap"></div>
 
-<script src="app.js?v=20261208c"></script>
+<script src="app.js?v=20261208d"></script>
 </body>
 </html>
