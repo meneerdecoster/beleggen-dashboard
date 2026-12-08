@@ -1,0 +1,724 @@
+// ===== Vermogen dashboard =====
+// Leest data.json uit de privé repo meneerdecoster/beleggen-data via de GitHub Contents API.
+// Schrijft NOOIT terug naar GitHub of Yahoo Finance: elke actie hier genereert een bericht
+// dat je zelf kopieert en doorstuurt naar Claude, die de echte verwerking doet.
+
+const CONFIG = {
+  owner: "meneerdecoster",
+  dataRepo: "beleggen-data",
+  dataPath: "data.json",
+  branch: "main",
+  claudeUrl: "https://claude.ai/" // pas aan naar je eigen projectchat-link indien gewenst
+};
+
+const ACCOUNT_LABELS = {
+  "saxo": "Saxo",
+  "traderepublic": "Trade Republic",
+  "belfius": "Belfius",
+  "medirect-zicht": "MeDirect Zicht",
+  "medirect-spaar": "MeDirect Spaar",
+  "medirect-limietorders": "MeDirect (limietorders)",
+  "medirect": "MeDirect",
+  "crelan": "Crelan"
+};
+const ASSET_LABELS = { cash: "Cash", bitcoin: "Bitcoin", etf: "ETF's", zilver: "Zilver" };
+const ASSET_COLOR_VAR = { cash: "--c-cash", bitcoin: "--c-bitcoin", etf: "--c-etf", zilver: "--c-zilver" };
+
+const fmtEUR = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' });
+const fmtPct = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1).replace('.', ',') + '%';
+const fmtSigned = (v) => (v >= 0 ? '+' : '−') + fmtEUR.format(Math.abs(v));
+const fmtDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString('nl-BE', { day: '2-digit', month: 'short', year: 'numeric' });
+
+let STATE = {
+  data: null,
+  pot: 'alles',
+  route: 'overzicht',
+  pending: loadPending(),
+  privacy: false
+};
+
+// ---------- Token / unlock ----------
+function getToken() {
+  return localStorage.getItem('vermogen_token') || sessionStorage.getItem('vermogen_token');
+}
+function setToken(token, remember) {
+  if (remember) { localStorage.setItem('vermogen_token', token); sessionStorage.removeItem('vermogen_token'); }
+  else { sessionStorage.setItem('vermogen_token', token); localStorage.removeItem('vermogen_token'); }
+}
+function forgetToken() {
+  localStorage.removeItem('vermogen_token');
+  sessionStorage.removeItem('vermogen_token');
+}
+
+document.getElementById('pwToggle').addEventListener('click', () => {
+  const inp = document.getElementById('tokenInput');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+});
+
+document.getElementById('unlockBtn').addEventListener('click', async () => {
+  const token = document.getElementById('tokenInput').value.trim();
+  const remember = document.getElementById('rememberToken').checked;
+  const errEl = document.getElementById('unlockError');
+  errEl.textContent = '';
+  if (!token) { errEl.textContent = 'Vul een token in.'; return; }
+  document.getElementById('unlockBtn').textContent = 'Data ophalen…';
+  try {
+    const data = await fetchData(token);
+    setToken(token, remember);
+    STATE.data = data;
+    showApp();
+  } catch (e) {
+    if (e.status === 401) errEl.textContent = 'Dit token werkt niet (meer). Misschien verlopen?';
+    else if (e.status === 404) errEl.textContent = `Het token heeft geen toegang tot de repo "${CONFIG.dataRepo}".`;
+    else errEl.textContent = 'GitHub is niet bereikbaar. Probeer opnieuw.';
+  } finally {
+    document.getElementById('unlockBtn').textContent = 'Verbinden';
+  }
+});
+
+async function fetchData(token) {
+  const url = `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/contents/${CONFIG.dataPath}?ref=${CONFIG.branch}`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
+  });
+  if (!res.ok) { const err = new Error('fetch failed'); err.status = res.status; throw err; }
+  const json = await res.json();
+  const decoded = decodeURIComponent(escape(atob(json.content.replace(/\n/g, ''))));
+  const data = JSON.parse(decoded);
+  data._sha = json.sha;
+  return data;
+}
+
+async function tryAutoUnlock() {
+  const token = getToken();
+  if (!token) return;
+  try {
+    const data = await fetchData(token);
+    STATE.data = data;
+    showApp();
+  } catch (e) {
+    // token niet meer geldig -> toon ontgrendelscherm opnieuw
+  }
+}
+
+function showApp() {
+  document.getElementById('unlock').hidden = true;
+  document.getElementById('app').hidden = false;
+  render();
+}
+
+// ---------- Pending (localStorage) ----------
+function loadPending() {
+  try { return JSON.parse(localStorage.getItem('vermogen_pending') || '[]'); }
+  catch { return []; }
+}
+function savePending() { localStorage.setItem('vermogen_pending', JSON.stringify(STATE.pending)); }
+function addPending(req) { STATE.pending.push(req); savePending(); }
+function removePending(id) { STATE.pending = STATE.pending.filter(p => p.id !== id); savePending(); }
+function reconcilePending() {
+  if (!STATE.data) return;
+  const txIds = new Set((STATE.data.transactions || []).map(t => t.id));
+  const still = [];
+  for (const p of STATE.pending) {
+    if (txIds.has(p.id) && p.type !== 'delete') { toast(`✓ ${p.id} is verwerkt`); }
+    else if (p.type === 'delete' && !txIds.has(p.targetId)) { toast(`✓ Verwijdering van ${p.targetId} is verwerkt`); }
+    else still.push(p);
+  }
+  STATE.pending = still;
+  savePending();
+}
+
+// ---------- Berekeningen ----------
+function genId() {
+  const d = new Date();
+  const ymd = d.toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = Math.random().toString(16).slice(2, 6).toUpperCase();
+  return `TX-${ymd}-${rand}`;
+}
+
+function potMatches(pot) {
+  if (STATE.pot === 'alles') return true;
+  if (pot === 'gedeeld') return true;
+  return pot === STATE.pot;
+}
+
+function getAccountsFlat() {
+  // geeft lijst van {key, pot, label, amount}
+  const out = [];
+  for (const pot of ['mijn', 'gezin']) {
+    const accts = (STATE.data.accounts && STATE.data.accounts[pot]) || {};
+    for (const [key, amount] of Object.entries(accts)) {
+      out.push({ key, pot, label: ACCOUNT_LABELS[key] || key, amount });
+    }
+  }
+  return out;
+}
+
+function computeTotals() {
+  const accounts = getAccountsFlat().filter(a => potMatches(a.pot));
+  const cashTotal = accounts.reduce((s, a) => s + a.amount, 0);
+  const positions = (STATE.data.positions || []).filter(p => potMatches(p.pot));
+  const posTotal = positions.reduce((s, p) => s + p.marketValue, 0);
+  const costTotal = positions.reduce((s, p) => s + p.totalCost, 0);
+  const total = cashTotal + posTotal;
+  const gain = posTotal - costTotal;
+  const gainPct = costTotal > 0 ? (gain / costTotal) * 100 : 0;
+
+  const byClass = { cash: cashTotal };
+  for (const p of positions) byClass[p.assetClass] = (byClass[p.assetClass] || 0) + p.marketValue;
+
+  return { accounts, positions, cashTotal, posTotal, total, gain, gainPct, byClass };
+}
+
+// ---------- Render ----------
+function render() {
+  if (!STATE.data) return;
+  reconcilePending();
+  renderPendingBanner();
+  document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('active', a.dataset.route === STATE.route));
+  document.getElementById('route-overzicht').hidden = STATE.route !== 'overzicht';
+  document.getElementById('route-historiek').hidden = STATE.route !== 'historiek';
+  if (STATE.route === 'overzicht') renderOverzicht();
+  else renderHistoriek();
+}
+
+function renderPendingBanner() {
+  const el = document.getElementById('pendingBanner');
+  if (STATE.pending.length === 0) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<span>◷</span><span>${STATE.pending.length} wijziging${STATE.pending.length > 1 ? 'en' : ''} wacht${STATE.pending.length > 1 ? 'en' : 't'} op verwerking door Claude · <a href="#/historiek">Bekijk</a></span>`;
+}
+
+function renderOverzicht() {
+  const t = computeTotals();
+
+  document.getElementById('heroAmount').innerHTML = formatMoneyBig(t.total);
+  const pillClass = t.gain >= 0 ? 'gain' : 'loss';
+  document.getElementById('heroMeta').innerHTML =
+    `<span class="pill ${pillClass}">${t.gain >= 0 ? '▲' : '▼'} ${fmtSigned(t.gain)} (${fmtPct(t.gainPct)})</span>
+     <span style="margin-left:8px">op belegde posities · data van ${STATE.data.meta?.baselineDate || '—'}</span>`;
+
+  // allocatie
+  const classes = Object.entries(t.byClass).filter(([, v]) => v > 0.004);
+  const barEl = document.getElementById('allocBar');
+  const legendEl = document.getElementById('allocLegend');
+  barEl.innerHTML = ''; legendEl.innerHTML = '';
+  const order = ['cash', 'bitcoin', 'etf', 'zilver'];
+  classes.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
+  for (const [cls, val] of classes) {
+    const pct = t.total > 0 ? (val / t.total) * 100 : 0;
+    const colorVar = `var(${ASSET_COLOR_VAR[cls] || '--text-3'})`;
+    const span = document.createElement('span');
+    span.style.width = Math.max(pct, 1) + '%';
+    span.style.background = colorVar;
+    barEl.appendChild(span);
+    const row = document.createElement('div');
+    row.className = 'alloc-row';
+    row.innerHTML = `<span class="alloc-dot" style="background:${colorVar}"></span>
+      <span>${ASSET_LABELS[cls] || cls}</span>
+      <span class="alloc-amt num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(val)}</span>
+      <span class="alloc-pct">${pct.toFixed(1)}%</span>`;
+    legendEl.appendChild(row);
+  }
+
+  // posities
+  const posEl = document.getElementById('positionsList');
+  posEl.innerHTML = '';
+  for (const p of t.positions) {
+    const gain = p.marketValue - p.totalCost;
+    const gainPct = p.totalCost > 0 ? (gain / p.totalCost) * 100 : 0;
+    const colorVar = `var(${ASSET_COLOR_VAR[p.assetClass] || '--text-3'})`;
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = `<span class="row-dot" style="background:${colorVar}"></span>
+      <div class="row-main">
+        <div class="row-name">${p.name}</div>
+        <div class="row-sub">${p.ticker} · ${p.shares.toLocaleString('nl-BE')} st. · GAK ${p.avgCost.toFixed(4)}</div>
+      </div>
+      <div class="row-value">
+        <div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(p.marketValue)}</div>
+        <span class="pill ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</span>
+      </div>`;
+    posEl.appendChild(row);
+  }
+  if (t.positions.length === 0) posEl.innerHTML = '<div class="row-sub">Geen beleggingen in deze weergave.</div>';
+
+  // cash tabel
+  renderCashTable(t);
+
+  // recent
+  const recentEl = document.getElementById('recentList');
+  const recent = [...(STATE.data.transactions || [])].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  recentEl.innerHTML = recent.length ? '' : '<div class="row-sub">Nog geen transacties.</div>';
+  for (const tx of recent) recentEl.appendChild(renderTxRow(tx, true));
+}
+
+function formatMoneyBig(total) {
+  const parts = fmtEUR.formatToParts(total);
+  let whole = '', cents = '';
+  let seenDecimal = false;
+  for (const part of parts) {
+    if (part.type === 'decimal') { seenDecimal = true; continue; }
+    if (seenDecimal && part.type === 'fraction') cents = part.value;
+    else if (!seenDecimal) whole += part.value;
+  }
+  const blurClass = STATE.privacy ? 'num-blur' : '';
+  return `<span class="${blurClass}">${whole}<span class="cents">,${cents}</span></span>`;
+}
+
+function renderCashTable(t) {
+  const el = document.getElementById('cashTable');
+  const showMijn = STATE.pot !== 'gezin';
+  const showGezin = STATE.pot !== 'mijn';
+  const accounts = ['saxo', 'traderepublic', 'belfius', 'medirect-group', 'crelan'];
+  const mijnA = STATE.data.accounts.mijn || {};
+  const gezinA = STATE.data.accounts.gezin || {};
+
+  let head = '<thead><tr><th>Rekening</th>';
+  if (showMijn) head += '<th>Mijn</th>';
+  if (showGezin) head += '<th>Gezin</th>';
+  head += '<th>Totaal</th></tr></thead>';
+
+  function rowHtml(label, mijnVal, gezinVal, sub) {
+    const total = (mijnVal || 0) + (gezinVal || 0);
+    let r = `<tr${sub ? ' class="sub"' : ''}><td>${label}</td>`;
+    if (showMijn) r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${mijnVal != null ? fmtEUR.format(mijnVal) : '—'}</td>`;
+    if (showGezin) r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${gezinVal != null ? fmtEUR.format(gezinVal) : '—'}</td>`;
+    r += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(total)}</td></tr>`;
+    return r;
+  }
+
+  let body = '<tbody>';
+  body += rowHtml('Saxo', mijnA['saxo'], gezinA['saxo']);
+  body += rowHtml('Trade Republic', mijnA['traderepublic'], gezinA['traderepublic']);
+  body += rowHtml('Belfius', mijnA['belfius'], gezinA['belfius']);
+  const medirectMijn = (mijnA['medirect-zicht'] || 0) + (mijnA['medirect-spaar'] || 0) + (mijnA['medirect-limietorders'] || 0);
+  const medirectGezin = gezinA['medirect'] || 0;
+  body += rowHtml('MeDirect', mijnA['medirect-zicht'] != null ? medirectMijn : null, gezinA['medirect'] != null ? medirectGezin : null);
+  if (mijnA['medirect-zicht'] != null) body += rowHtml('Zicht', mijnA['medirect-zicht'], null, true);
+  if (mijnA['medirect-spaar'] != null) body += rowHtml('Spaar', mijnA['medirect-spaar'], null, true);
+  if (mijnA['medirect-limietorders'] != null) body += rowHtml('Gereserveerd voor limietorders', mijnA['medirect-limietorders'], null, true);
+  if (gezinA['crelan'] != null) body += rowHtml('Crelan', null, gezinA['crelan']);
+  body += '</tbody>';
+
+  let foot = '<tfoot><tr><td>Totaal cash</td>';
+  if (showMijn) foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(Object.values(mijnA).reduce((s, v) => s + v, 0))}</td>`;
+  if (showGezin) foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(Object.values(gezinA).reduce((s, v) => s + v, 0))}</td>`;
+  foot += `<td class="num ${STATE.privacy ? 'num-blur' : ''}">${fmtEUR.format(t.cashTotal)}</td></tr></tfoot>`;
+
+  el.innerHTML = head + body + foot;
+}
+
+function txIcon(type) {
+  if (type === 'transfer') return '⇄';
+  if (type === 'buy') return '↓';
+  if (type === 'sell') return '↑';
+  if (type === 'delete') return '🗑';
+  return '+';
+}
+function txDescription(tx) {
+  if (tx.type === 'transfer') return `Verplaatsing: ${ACCOUNT_LABELS[tx.from?.account] || tx.from?.account} → ${ACCOUNT_LABELS[tx.to?.account] || tx.to?.account}`;
+  if (tx.type === 'buy') return `Koop ${tx.quantity}× ${tx.position}`;
+  if (tx.type === 'sell') return `Verkoop ${tx.quantity}× ${tx.position}`;
+  return tx.note || tx.type;
+}
+function txAmountDisplay(tx) {
+  if (tx.type === 'transfer') return null; // netto 0, geen winst/verlies-kleur
+  if (tx.type === 'buy') return -(tx.quantity * tx.price + (tx.fees || 0));
+  if (tx.type === 'sell') return (tx.quantity * tx.price - (tx.fees || 0));
+  return null;
+}
+
+function renderTxRow(tx, compact) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  const amt = txAmountDisplay(tx);
+  row.innerHTML = `<span class="hist-icon">${txIcon(tx.type)}</span>
+    <div class="row-main">
+      <div class="row-name">${txDescription(tx)}</div>
+      <div class="row-sub">${fmtDate(tx.date)}${tx.id ? ' · ' + tx.id : ''}</div>
+    </div>
+    ${amt != null ? `<div class="row-amount num ${STATE.privacy ? 'num-blur' : ''}">${fmtSigned(amt)}</div>` : ''}`;
+  return row;
+}
+
+// ---------- Historiek ----------
+let histFilterType = 'alles';
+function renderHistoriek() {
+  const filtersEl = document.getElementById('histFilters');
+  const types = [['alles', 'Alles'], ['transfer', 'Verplaatsing'], ['buy', 'Koop'], ['sell', 'Verkoop']];
+  filtersEl.innerHTML = types.map(([key, label]) =>
+    `<button class="filter-chip ${histFilterType === key ? 'active' : ''}" data-type="${key}">${label}</button>`
+  ).join('');
+  filtersEl.querySelectorAll('.filter-chip').forEach(btn => btn.addEventListener('click', () => {
+    histFilterType = btn.dataset.type; renderHistoriek();
+  }));
+
+  const listEl = document.getElementById('histList');
+  listEl.innerHTML = '';
+
+  // openstaande verzoeken bovenaan
+  for (const p of STATE.pending) {
+    const div = document.createElement('div');
+    div.className = 'hist-row is-pending';
+    div.innerHTML = `<span class="hist-date">${fmtDate(p.date || new Date().toISOString().slice(0,10))}</span>
+      <span class="hist-icon">${p.type === 'delete' ? '🗑' : txIcon(p.type)}</span>
+      <div><div class="row-name">${p.type === 'delete' ? 'Verwijdering: ' + p.targetId : txDescription(p)}</div>
+        <div class="hist-sub">${p.id}</div></div>
+      <span class="pill pending">Wacht op Claude</span>
+      <button class="icon-btn" data-undo="${p.id}" title="Ongedaan maken">↺</button>`;
+    listEl.appendChild(div);
+  }
+  listEl.querySelectorAll('[data-undo]').forEach(btn => btn.addEventListener('click', () => {
+    removePending(btn.dataset.undo);
+    toast('Verzoek ongedaan gemaakt');
+    renderHistoriek();
+  }));
+
+  let txs = [...(STATE.data.transactions || [])];
+  if (histFilterType !== 'alles') txs = txs.filter(t => t.type === histFilterType);
+  txs.sort((a, b) => b.date.localeCompare(a.date));
+
+  if (txs.length === 0 && STATE.pending.length === 0) {
+    listEl.innerHTML += '<div class="row-sub" style="padding:16px 0">Nog geen transacties.</div>';
+    return;
+  }
+
+  let lastMonth = '';
+  for (const tx of txs) {
+    const month = new Date(tx.date + 'T00:00:00').toLocaleDateString('nl-BE', { month: 'long', year: 'numeric' });
+    if (month !== lastMonth) {
+      const h = document.createElement('div');
+      h.className = 'hist-month';
+      h.textContent = month.charAt(0).toUpperCase() + month.slice(1);
+      listEl.appendChild(h);
+      lastMonth = month;
+    }
+    const pendingDelete = STATE.pending.find(p => p.type === 'delete' && p.targetId === tx.id);
+    const row = document.createElement('div');
+    row.className = 'hist-row' + (pendingDelete ? ' is-deleted' : '');
+    const amt = txAmountDisplay(tx);
+    row.innerHTML = `<span class="hist-date">${fmtDate(tx.date)}</span>
+      <span class="hist-icon">${txIcon(tx.type)}</span>
+      <div><div class="row-name">${txDescription(tx)}</div><div class="hist-sub">${tx.id}</div></div>
+      <div class="hist-amt num ${STATE.privacy ? 'num-blur' : ''}">${amt != null ? fmtSigned(amt) : ''}</div>
+      ${pendingDelete ? '<span class="pill pending" title="Verwijdering wacht op Claude">◷</span>' : `<button class="icon-btn" data-del="${tx.id}" title="Verwijderen">🗑</button>`}`;
+    listEl.appendChild(row);
+    if (!pendingDelete) {
+      row.querySelector('[data-del]')?.addEventListener('click', () => showDeleteConfirm(row, tx));
+    }
+  }
+}
+
+function showDeleteConfirm(row, tx) {
+  const confirmEl = document.createElement('div');
+  confirmEl.className = 'del-confirm';
+  confirmEl.innerHTML = `<span>Deze transactie laten verwijderen?</span>
+    <span>
+      <button class="btn btn-sm" data-cancel>Annuleer</button>
+      <button class="btn btn-sm btn-danger" data-confirm>Verwijderverzoek maken</button>
+    </span>`;
+  row.replaceWith(confirmEl);
+  confirmEl.querySelector('[data-cancel]').addEventListener('click', () => renderHistoriek());
+  confirmEl.querySelector('[data-confirm]').addEventListener('click', () => {
+    openDeleteDrawer(tx);
+  });
+}
+
+// ---------- Drawers ----------
+const overlayEl = document.getElementById('overlay');
+const drawerEl = document.getElementById('drawer');
+
+function closeDrawer() {
+  overlayEl.classList.remove('open');
+  drawerEl.classList.remove('open');
+  setTimeout(() => { drawerEl.innerHTML = ''; }, 220);
+}
+overlayEl.addEventListener('click', closeDrawer);
+
+function openDrawer(html) {
+  drawerEl.innerHTML = html;
+  overlayEl.classList.add('open');
+  drawerEl.classList.add('open');
+  drawerEl.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
+}
+
+function openTransferDrawer() {
+  const accounts = getAccountsFlat();
+  const options = accounts.map(a => `<option value="${a.pot}:${a.key}">${a.label} · ${a.pot === 'mijn' ? 'Mijn' : 'Gezin'} (${fmtEUR.format(a.amount)})</option>`).join('');
+  openDrawer(`
+    <div class="drawer-head"><strong>Cash verplaatsen</strong><button class="icon-btn" data-close>✕</button></div>
+    <div class="drawer-body">
+      <div class="drawer-steps" id="stepIndicator">1 Invullen — 2 Doorgeven aan Claude</div>
+      <div id="step1">
+        <div class="field"><label>Van</label><select id="fFrom">${options}</select></div>
+        <div class="field"><label>Naar</label><select id="fTo">${options}</select></div>
+        <div class="field"><label>Bedrag (€)</label><input type="number" step="0.01" id="fAmount" class="amount-input" placeholder="0,00">
+          <div class="chips">
+            <button class="chip" data-pct="25">25%</button>
+            <button class="chip" data-pct="50">50%</button>
+            <button class="chip" data-pct="100">Alles</button>
+          </div>
+        </div>
+        <div class="field"><label>Datum</label><input type="date" id="fDate"></div>
+        <div class="field"><label>Notitie (optioneel)</label><input type="text" id="fNote"></div>
+        <div id="preview" class="preview-card" hidden></div>
+        <div id="fErr" class="err"></div>
+        <button class="btn btn-primary btn-full" id="fNext" disabled>Volgende</button>
+      </div>
+      <div id="step2" hidden></div>
+    </div>
+  `);
+  const fFrom = document.getElementById('fFrom'), fTo = document.getElementById('fTo'),
+    fAmount = document.getElementById('fAmount'), fDate = document.getElementById('fDate'),
+    fNote = document.getElementById('fNote'), fErr = document.getElementById('fErr'),
+    fNext = document.getElementById('fNext'), preview = document.getElementById('preview');
+  fDate.value = new Date().toISOString().slice(0, 10);
+  if (accounts.length > 1) fTo.selectedIndex = 1;
+
+  function validate() {
+    fErr.textContent = '';
+    const amt = parseFloat(fAmount.value);
+    const [fp, fk] = fFrom.value.split(':');
+    const [tp, tk] = fTo.value.split(':');
+    let ok = true;
+    if (!amt || amt <= 0) { ok = false; }
+    if (fFrom.value === fTo.value) { fErr.textContent = 'Van en Naar zijn gelijk.'; ok = false; }
+    const fromAcct = accounts.find(a => a.pot === fp && a.key === fk);
+    if (ok && fromAcct && amt > fromAcct.amount) { fErr.textContent = 'Bedrag is groter dan het beschikbare saldo.'; ok = false; }
+    fNext.disabled = !ok;
+    if (ok) {
+      const toAcct = accounts.find(a => a.pot === tp && a.key === tk);
+      preview.hidden = false;
+      preview.innerHTML = `<div><span>${fromAcct.label}</span><span>${fmtEUR.format(fromAcct.amount)} → ${fmtEUR.format(fromAcct.amount - amt)}</span></div>
+        <div><span>${toAcct.label}</span><span>${fmtEUR.format(toAcct.amount)} → ${fmtEUR.format(toAcct.amount + amt)}</span></div>`;
+    } else preview.hidden = true;
+  }
+  [fFrom, fTo, fAmount].forEach(el => el.addEventListener('input', validate));
+  drawerEl.querySelectorAll('[data-pct]').forEach(btn => btn.addEventListener('click', () => {
+    const [fp, fk] = fFrom.value.split(':');
+    const fromAcct = accounts.find(a => a.pot === fp && a.key === fk);
+    const pct = parseInt(btn.dataset.pct, 10) / 100;
+    fAmount.value = (fromAcct.amount * pct).toFixed(2);
+    validate();
+  }));
+  validate();
+
+  fNext.addEventListener('click', () => {
+    const [fp, fk] = fFrom.value.split(':');
+    const [tp, tk] = fTo.value.split(':');
+    const fromAcct = accounts.find(a => a.pot === fp && a.key === fk);
+    const toAcct = accounts.find(a => a.pot === tp && a.key === tk);
+    const amt = parseFloat(fAmount.value);
+    const req = {
+      id: genId(), type: 'transfer', date: fDate.value,
+      from: { account: fk, pot: fp }, to: { account: tk, pot: tp },
+      amount: amt, currency: 'EUR', note: fNote.value || null,
+      _preview: { fromLabel: fromAcct.label, toLabel: toAcct.label, fromAfter: fromAcct.amount - amt, toAfter: toAcct.amount + amt }
+    };
+    showClaudeStep(req);
+  });
+}
+
+function openLogDrawer() {
+  const positions = STATE.data.positions || [];
+  const accounts = getAccountsFlat();
+  const posOptions = positions.map(p => `<option value="${p.id}">${p.name} (${p.ticker})</option>`).join('') + '<option value="__new">+ Nieuwe positie</option>';
+  const acctOptions = accounts.map(a => `<option value="${a.pot}:${a.key}">${a.label} · ${a.pot === 'mijn' ? 'Mijn' : 'Gezin'}</option>`).join('');
+  openDrawer(`
+    <div class="drawer-head"><strong>Transactie loggen</strong><button class="icon-btn" data-close>✕</button></div>
+    <div class="drawer-body">
+      <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
+      <div id="step1">
+        <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button></div>
+        <div class="field"><label>Positie</label><select id="lPos">${posOptions}</select></div>
+        <div id="newPosFields" hidden>
+          <div class="field"><label>Naam</label><input type="text" id="lNewName"></div>
+          <div class="field"><label>Ticker</label><input type="text" id="lNewTicker"></div>
+        </div>
+        <div class="field"><label>Aantal</label><input type="number" id="lQty"></div>
+        <div class="field"><label>Koers per stuk (€)</label><input type="number" step="0.0001" id="lPrice"></div>
+        <div class="field"><label>Kosten (€)</label><input type="number" step="0.01" id="lFees" value="0"></div>
+        <div class="field"><label>Rekening (cash)</label><select id="lAcct">${acctOptions}</select></div>
+        <div class="field"><label>Datum</label><input type="date" id="lDate"></div>
+        <div class="field"><label>Notitie (optioneel)</label><input type="text" id="lNote"></div>
+        <div id="lCalc" class="preview-card">Totaal: —</div>
+        <div id="lErr" class="err"></div>
+        <button class="btn btn-primary btn-full" id="lNext" disabled>Volgende</button>
+      </div>
+    </div>
+  `);
+  let txType = 'buy';
+  drawerEl.querySelectorAll('#buySell button').forEach(b => b.addEventListener('click', () => {
+    drawerEl.querySelectorAll('#buySell button').forEach(x => x.classList.remove('active'));
+    b.classList.add('active'); txType = b.dataset.t; validate();
+  }));
+  const lPos = document.getElementById('lPos'), newPosFields = document.getElementById('newPosFields'),
+    lQty = document.getElementById('lQty'), lPrice = document.getElementById('lPrice'), lFees = document.getElementById('lFees'),
+    lAcct = document.getElementById('lAcct'), lDate = document.getElementById('lDate'), lNote = document.getElementById('lNote'),
+    lCalc = document.getElementById('lCalc'), lErr = document.getElementById('lErr'), lNext = document.getElementById('lNext');
+  lDate.value = new Date().toISOString().slice(0, 10);
+  lPos.addEventListener('change', () => { newPosFields.hidden = lPos.value !== '__new'; validate(); });
+
+  function validate() {
+    lErr.textContent = '';
+    const qty = parseFloat(lQty.value), price = parseFloat(lPrice.value), fees = parseFloat(lFees.value || 0);
+    let ok = qty > 0 && price > 0;
+    if (ok) {
+      const total = qty * price + (txType === 'buy' ? fees : -fees);
+      lCalc.innerHTML = `Totaal: <strong>${fmtEUR.format(total)}</strong> (${qty} × ${price} ${txType === 'buy' ? '+' : '−'} kosten)`;
+    } else lCalc.textContent = 'Totaal: —';
+    lNext.disabled = !ok;
+  }
+  [lQty, lPrice, lFees].forEach(el => el.addEventListener('input', validate));
+  validate();
+
+  lNext.addEventListener('click', () => {
+    const qty = parseFloat(lQty.value), price = parseFloat(lPrice.value), fees = parseFloat(lFees.value || 0);
+    const [ap, ak] = lAcct.value.split(':');
+    const posName = lPos.value === '__new' ? document.getElementById('lNewName').value : (positions.find(p => p.id === lPos.value)?.name);
+    const posTicker = lPos.value === '__new' ? document.getElementById('lNewTicker').value : (positions.find(p => p.id === lPos.value)?.ticker);
+    const req = {
+      id: genId(), type: txType, date: lDate.value,
+      position: posName, ticker: posTicker, quantity: qty, price, fees,
+      cashAccount: ak, pot: ap, note: lNote.value || null
+    };
+    showClaudeStep(req);
+  });
+}
+
+function openDeleteDrawer(tx) {
+  const impact = txType => '';
+  openDrawer(`
+    <div class="drawer-head"><strong>Transactie verwijderen</strong><button class="icon-btn" data-close>✕</button></div>
+    <div class="drawer-body">
+      <p>Je staat op het punt een verwijderverzoek te maken voor:</p>
+      <div class="preview-card"><div><span>${txDescription(tx)}</span><span>${fmtDate(tx.date)}</span></div><div><span>ID</span><span>${tx.id}</span></div></div>
+      <div id="claudeStepHost"></div>
+    </div>
+  `);
+  const req = { id: genId(), type: 'delete', date: new Date().toISOString().slice(0, 10), targetId: tx.id, targetDescription: txDescription(tx) };
+  showClaudeStep(req, document.getElementById('claudeStepHost'));
+}
+
+function buildMessage(req) {
+  let human = '', jsonObj = {};
+  if (req.type === 'transfer') {
+    human = `[Vermogen-dashboard] Graag verwerken in data.json en Yahoo Finance
+ID: ${req.id}
+Type: cash-verplaatsing
+Datum: ${req.date}
+Van: ${req._preview.fromLabel}
+Naar: ${req._preview.toLabel}
+Bedrag: ${fmtEUR.format(req.amount)}
+Notitie: ${req.note || '—'}
+Verwacht na verwerking: ${req._preview.fromLabel} ${fmtEUR.format(req._preview.fromAfter)} · ${req._preview.toLabel} ${fmtEUR.format(req._preview.toAfter)}`;
+    jsonObj = { id: req.id, type: 'transfer', date: req.date, from: req.from, to: req.to, amount: req.amount, currency: 'EUR', note: req.note };
+  } else if (req.type === 'buy' || req.type === 'sell') {
+    const total = req.quantity * req.price + (req.type === 'buy' ? req.fees : -req.fees);
+    human = `[Vermogen-dashboard] Graag verwerken in data.json en Yahoo Finance
+ID: ${req.id}
+Type: ${req.type === 'buy' ? 'aankoop' : 'verkoop'}
+Datum: ${req.date}
+Positie: ${req.position} (${req.ticker})
+Aantal: ${req.quantity}
+Koers: ${req.price}
+Kosten: ${fmtEUR.format(req.fees)}
+Rekening: ${ACCOUNT_LABELS[req.cashAccount] || req.cashAccount} (${req.pot})
+Notitie: ${req.note || '—'}
+Totaalbedrag: ${fmtEUR.format(total)}`;
+    jsonObj = { id: req.id, type: req.type, date: req.date, position: req.position, ticker: req.ticker, quantity: req.quantity, price: req.price, fees: req.fees, cashAccount: req.cashAccount, pot: req.pot, note: req.note };
+  } else if (req.type === 'delete') {
+    human = `[Vermogen-dashboard] Graag transactie verwijderen
+ID: ${req.id}
+Type: verwijdering
+Te verwijderen transactie: ${req.targetId} (${req.targetDescription})`;
+    jsonObj = { id: req.id, type: 'delete', targetId: req.targetId, date: req.date };
+  }
+  return `${human}\n\nJSON:\n${JSON.stringify(jsonObj)}`;
+}
+
+function showClaudeStep(req, hostEl) {
+  const msg = buildMessage(req);
+  const html = `
+    <div class="claude-card">
+      <div class="claude-card-head"><span class="pill pending">◷ Wacht op Claude</span><span class="hist-sub">${req.id}</span></div>
+      <div class="claude-card-body">
+        <strong>Klaar om door te geven</strong>
+        <p style="color:var(--text-2);font-size:13px">Er is nog niets gewijzigd. Claude past data.json en Yahoo Finance aan; daarna zie je het hier na vernieuwen.</p>
+        <details open><summary>Toon volledig bericht</summary><div class="claude-msg">${msg.replace(/</g, '&lt;')}</div></details>
+        <button class="btn btn-primary btn-full" id="copyBtn">⧉ Kopieer bericht voor Claude</button>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <a class="btn" style="flex:1;text-align:center;text-decoration:none" href="${CONFIG.claudeUrl}" target="_blank" rel="noopener">Open Claude ↗</a>
+          <button class="btn" style="flex:1" data-close>Sluiten</button>
+        </div>
+      </div>
+    </div>`;
+  if (hostEl) { hostEl.innerHTML = html; }
+  else { document.getElementById('step1').hidden = true; const s2 = document.getElementById('step2'); s2.hidden = false; s2.innerHTML = html; }
+  const root = hostEl || document.getElementById('step2');
+  root.querySelector('#copyBtn').addEventListener('click', () => {
+    navigator.clipboard.writeText(msg).then(() => {
+      const btn = root.querySelector('#copyBtn');
+      const old = btn.textContent;
+      btn.textContent = '✓ Gekopieerd';
+      setTimeout(() => btn.textContent = old, 2000);
+    });
+    addPending(req);
+    renderPendingBanner();
+  });
+  root.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
+}
+
+// ---------- Toast ----------
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span>${msg}</span>`;
+  document.getElementById('toastWrap').appendChild(el);
+  setTimeout(() => el.remove(), 6000);
+}
+
+// ---------- Routing / events ----------
+window.addEventListener('hashchange', () => {
+  STATE.route = location.hash.replace('#/', '') || 'overzicht';
+  render();
+});
+document.getElementById('potFilter').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-pot]');
+  if (!btn) return;
+  document.querySelectorAll('#potFilter button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  STATE.pot = btn.dataset.pot;
+  render();
+});
+document.getElementById('btnTransfer').addEventListener('click', openTransferDrawer);
+document.getElementById('btnTransferMobile').addEventListener('click', openTransferDrawer);
+document.getElementById('btnLog').addEventListener('click', openLogDrawer);
+document.getElementById('btnLogMobile').addEventListener('click', openLogDrawer);
+document.getElementById('btnPrivacy').addEventListener('click', () => { STATE.privacy = !STATE.privacy; render(); });
+document.getElementById('btnTheme').addEventListener('click', () => {
+  const root = document.documentElement;
+  const cur = root.getAttribute('data-theme');
+  const next = cur === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  localStorage.setItem('vermogen_theme', next);
+});
+document.getElementById('btnMenu').addEventListener('click', () => {
+  if (confirm('Token vergeten op dit toestel?')) { forgetToken(); location.reload(); }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.key === 'h' || e.key === 'H') { STATE.privacy = !STATE.privacy; render(); }
+  if (e.key === 'v' || e.key === 'V') openTransferDrawer();
+  if (e.key === 'l' || e.key === 'L') openLogDrawer();
+  if (e.key === 'Escape') closeDrawer();
+});
+
+// init
+(function init() {
+  const savedTheme = localStorage.getItem('vermogen_theme');
+  if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+  STATE.route = location.hash.replace('#/', '') || 'overzicht';
+  tryAutoUnlock();
+})();

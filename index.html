@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Vermogen</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Ontgrendelscherm -->
+<div id="unlock" class="unlock-wrap">
+  <div class="unlock-card">
+    <div class="unlock-icon">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M15 7a4 4 0 1 0-3.86 4H15v3h3v3h3v-3l-3.14-3.14A4 4 0 0 0 15 7Z"/><circle cx="7" cy="17" r="2"/></svg>
+    </div>
+    <h1 class="unlock-title">Verbind met je beleggingsdata</h1>
+    <p class="unlock-text">Je cijfers staan in een privé GitHub-repo. Met een token dat enkel mag <em>lezen</em> haalt deze pagina ze op. Dit doe je één keer per toestel.</p>
+    <div class="field">
+      <label for="tokenInput">GitHub-token</label>
+      <div class="pw-field">
+        <input type="password" id="tokenInput" placeholder="github_pat_...">
+        <button class="pw-toggle" id="pwToggle" type="button">👁</button>
+      </div>
+    </div>
+    <label class="check-row"><input type="checkbox" id="rememberToken" checked> Onthoud op dit toestel</label>
+    <button class="btn btn-primary btn-full" id="unlockBtn">Verbinden</button>
+    <div id="unlockError" class="err" style="margin-top:10px"></div>
+    <div class="trust-box">
+      <div>✓ Wordt enkel bewaard in deze browser</div>
+      <div>✓ Wordt enkel verstuurd naar api.github.com</div>
+      <div>✓ Alleen-lezen: kan niets wijzigen of verwijderen</div>
+    </div>
+    <details>
+      <summary>Hoe maak ik zo'n token?</summary>
+      <ol style="font-size:13px;color:var(--text-2);padding-left:18px;line-height:22px">
+        <li>github.com → Settings → Developer settings → Fine-grained tokens → Generate new token</li>
+        <li>Repository access: enkel de repo <code>beleggen-data</code></li>
+        <li>Permissions → Contents → Read-only</li>
+        <li>Kies een vervaldatum, bv. 1 jaar</li>
+      </ol>
+      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Token aanmaken op GitHub →</a>
+    </details>
+  </div>
+</div>
+
+<!-- App -->
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="wordmark">Vermogen</div>
+      <nav class="tabs">
+        <a href="#/overzicht" data-route="overzicht">Overzicht</a>
+        <a href="#/historiek" data-route="historiek">Historiek</a>
+      </nav>
+      <div class="segmented" id="potFilter">
+        <button data-pot="alles" class="active">Alles</button>
+        <button data-pot="mijn">Mijn</button>
+        <button data-pot="gezin">Gezin</button>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-sm" id="btnTransfer">⇄ <span>Cash verplaatsen</span></button>
+        <button class="btn btn-sm btn-primary" id="btnLog">+ <span>Transactie loggen</span></button>
+        <button class="icon-btn" id="btnPrivacy" title="Privacymodus (H)">👁</button>
+        <button class="icon-btn" id="btnTheme" title="Thema">🌓</button>
+        <button class="icon-btn" id="btnMenu" title="Meer">⋯</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="pendingBanner" class="banner" hidden></div>
+
+    <section id="route-overzicht">
+      <div class="grid">
+        <div class="col-12 card">
+          <div class="hero-top">
+            <div>
+              <div class="hero-label">Totaal vermogen</div>
+              <div class="hero-amount num" id="heroAmount">—</div>
+              <div class="hero-meta" id="heroMeta"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-5 card">
+          <div class="section-title">Verdeling</div>
+          <div class="alloc-bar" id="allocBar"></div>
+          <div class="alloc-legend" id="allocLegend"></div>
+        </div>
+
+        <div class="col-7 card">
+          <div class="section-title">Beleggingen</div>
+          <div class="row-list" id="positionsList"></div>
+        </div>
+
+        <div class="col-12 card">
+          <div class="section-title">Cash per rekening</div>
+          <div style="overflow-x:auto">
+            <table class="cash-table" id="cashTable"></table>
+          </div>
+        </div>
+
+        <div class="col-12 card">
+          <div class="section-title">Recent</div>
+          <div class="row-list" id="recentList"></div>
+          <div style="margin-top:12px"><a href="#/historiek">Alle transacties →</a></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="route-historiek" hidden>
+      <div class="card">
+        <div class="section-title">Transactiehistoriek</div>
+        <div class="filter-row" id="histFilters"></div>
+        <div id="histList"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="bottom-actions">
+    <button class="btn" id="btnTransferMobile">⇄ Verplaatsen</button>
+    <button class="btn btn-primary" id="btnLogMobile">+ Loggen</button>
+  </div>
+</div>
+
+<!-- Overlay + drawer -->
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer"></aside>
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
