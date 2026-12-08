@@ -277,9 +277,14 @@ function removePending(id) { STATE.pending = STATE.pending.filter(p => p.id !== 
 function reconcilePending() {
   if (!STATE.data) return;
   const txIds = new Set((STATE.data.transactions || []).map(t => t.id));
+  const snapDates = new Set((STATE.data.snapshots || []).map(s => s.date));
   const still = [];
   for (const p of STATE.pending) {
-    if (txIds.has(p.id) && p.type !== 'delete') { toast(`✓ ${p.id} is verwerkt`); }
+    if (p.type === 'snapshot') {
+      if (snapDates.has(p.date)) toast(`✓ Momentopname van ${fmtDate(p.date)} is toegevoegd`);
+      else still.push(p);
+    }
+    else if (txIds.has(p.id) && p.type !== 'delete') { toast(`✓ ${p.id} is verwerkt`); }
     else if (p.type === 'delete' && !txIds.has(p.targetId)) { toast(`✓ Verwijdering van ${p.targetId} is verwerkt`); }
     else still.push(p);
   }
@@ -672,6 +677,7 @@ function txIcon(type) {
   if (type === 'buy') return '↓';
   if (type === 'sell') return '↑';
   if (type === 'delete') return ICONS.trash;
+  if (type === 'snapshot') return '◷';
   return '+';
 }
 function txDescription(tx) {
@@ -679,6 +685,7 @@ function txDescription(tx) {
   if (tx.type === 'buy') return `Koop ${tx.quantity}× ${tx.position}`;
   if (tx.type === 'sell') return `Verkoop ${tx.quantity}× ${tx.position}`;
   if (tx.type === 'cash') return `${CASH_KINDS[tx.kind]?.label || 'Cash'} · ${ACCOUNT_LABELS[tx.account] || tx.account}`;
+  if (tx.type === 'snapshot') return `Momentopname toevoegen${tx.note ? ' · ' + tx.note : ''}`;
   return tx.note || tx.type;
 }
 function txAmountDisplay(tx) {
@@ -715,7 +722,7 @@ function snapValue(s, pot = STATE.pot) {
 function txPotMatches(tx) {
   if (STATE.pot === 'alles') return true;
   if (tx.type === 'transfer') return tx.from?.pot === STATE.pot || tx.to?.pot === STATE.pot;
-  if (tx.type === 'delete') return true;
+  if (tx.type === 'delete' || tx.type === 'snapshot') return true;
   return !tx.pot || tx.pot === STATE.pot;
 }
 const POT_SUFFIX = { alles: '', mijn: ' · Mijn', gezin: ' · Gezin' };
@@ -884,11 +891,34 @@ function openActionSheet() {
       ${opt('trade', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>', 'Aan- of verkoop', 'ETF, bitcoin, zilver…')}
       ${opt('cash', '€', 'Rente of cash bij/af', 'Rente, dividend, storting, opname, kosten')}
       ${opt('transfer', '⇄', 'Cash verplaatsen', 'Tussen rekeningen of tussen Mijn en Gezin')}
+      ${opt('snapshot', '◷', 'Momentopname toevoegen', 'Handmatige extra meting voor Historiek')}
     </div></div>`, true);
   drawerEl.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', () => {
     const a = b.dataset.act;
-    if (a === 'trade') openLogDrawer(); else if (a === 'cash') openCashDrawer(); else openTransferDrawer();
+    if (a === 'trade') openLogDrawer();
+    else if (a === 'cash') openCashDrawer();
+    else if (a === 'snapshot') openSnapshotDrawer();
+    else openTransferDrawer();
   }));
+}
+
+function openSnapshotDrawer() {
+  const today = new Date().toISOString().slice(0, 10);
+  openDrawer(`
+    <div class="drawer-head"><strong>Momentopname toevoegen</strong><button class="icon-btn" data-close>✕</button></div>
+    <div class="drawer-body">
+      <p style="color:var(--text-2);font-size:13px;margin:0 0 12px">Claude leest dan de live standen op Yahoo Finance af en voegt een extra meetpunt toe aan Historiek, los van de automatische op de 1e van de maand.</p>
+      <div class="field"><label>Datum</label><input type="date" id="sDate" value="${today}" max="${today}"></div>
+      <div class="field"><label>Notitie (optioneel)</label><input type="text" id="sNote" placeholder="bv. na storting"></div>
+      <button class="btn btn-primary btn-full" id="sNext">Volgende</button>
+    </div>`, true);
+  document.getElementById('sNext').addEventListener('click', () => {
+    const date = document.getElementById('sDate').value || today;
+    const note = document.getElementById('sNote').value.trim();
+    const req = { id: genId('snap'), type: 'snapshot', date, note };
+    addPending(req);
+    showClaudeStep(req, drawerEl.querySelector('.drawer-body'));
+  });
 }
 
 function openTransferDrawer() {
@@ -1189,6 +1219,15 @@ Notitie: ${req.note || '—'}
 Verwacht na verwerking: ${req._preview.label} ${fmtEUR.format(req._preview.after)}
 Yahoo Finance: cash aanpassen in portefeuille '${potName} cash' (${fmtSigned(req.amount)})`;
     jsonObj = { id: req.id, type: 'cash', kind: req.kind, date: req.date, account: req.account, pot: req.pot, amount: req.amount, currency: 'EUR', note: req.note };
+  } else if (req.type === 'snapshot') {
+    human = `[Vermogen-dashboard] Graag momentopname toevoegen aan Historiek
+ID: ${req.id}
+Type: handmatige momentopname
+Datum: ${req.date}
+Notitie: ${req.note || '—'}
+
+Gelieve de live standen af te lezen op Yahoo Finance (Mijn ETF's, Gezin ETF's, Zilver, Bitcoin, Mijn cash, Gezin cash) en op basis daarvan een nieuw item toevoegen aan de 'snapshots'-array in data.json voor datum ${req.date} (mijnEtf, gezinEtf, zilver, bitcoin, mijnCash, gezinCash, totaal, groeiPct t.o.v. vorige meting, note). Verzin nooit cijfers — als Yahoo Finance niet bereikbaar is, laat dit gewoon weten.`;
+    jsonObj = { id: req.id, type: 'snapshot', date: req.date, note: req.note };
   } else if (req.type === 'delete') {
     human = `[Vermogen-dashboard] Graag transactie verwijderen
 ID: ${req.id}
