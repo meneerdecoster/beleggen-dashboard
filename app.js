@@ -683,7 +683,7 @@ function renderOverzicht() {
   const kpis = [
     { label: 'Belegd', dot: '--c-etf', value: fmtEUR.format(t.posTotal), blur: true, sub: pct(t.posTotal) },
     { label: 'Cash', dot: '--c-cash', value: fmtEUR.format(t.cashTotal), blur: true, sub: pct(t.cashTotal) },
-    { label: 'Ongerealiseerd', value: fmtSigned(t.gain), blur: true, cls: t.gain >= 0 ? 'gain' : 'loss', sub: fmtPct(t.gainPct) },
+    { label: 'Sinds start', value: fmtSigned(t.gain), blur: true, cls: t.gain >= 0 ? 'gain' : 'loss', sub: fmtPct(t.gainPct) },
     lastSnap
       ? { label: `Sinds ${fmtShortDate(lastSnap.date)}`, value: fmtSigned(sinceSnap), blur: true, cls: sinceSnap >= 0 ? 'gain' : 'loss', sub: fmtPct(snapValue(lastSnap) ? sinceSnap / snapValue(lastSnap) * 100 : 0) }
       : { label: 'Posities', value: String(t.positions.length), sub: 'in deze weergave' },
