@@ -44,10 +44,12 @@ input,select,textarea{font:inherit;color:inherit}
 .topbar{position:sticky;top:0;z-index:20;background:color-mix(in srgb, var(--bg) 85%, transparent);
   backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
 .topbar-inner{display:flex;align-items:center;gap:var(--s-5);height:64px}
+.topbar-inner>*{min-width:0}
 .wordmark{font-weight:700;font-size:16px;letter-spacing:-.01em;white-space:nowrap}
 .tabs{display:flex;gap:4px}
 .tabs a{padding:8px 12px;border-radius:var(--r-sm);font-weight:500;color:var(--text-2);text-decoration:none}
 .tabs a.active{color:var(--text);background:var(--surface-2)}
+.topbar-mid{display:flex;align-items:center;gap:var(--s-5);flex:1;min-width:0}
 .segmented{display:flex;background:var(--surface-2);border-radius:var(--r-pill);padding:2px;margin-left:auto}
 .segmented button{border:0;background:transparent;padding:6px 14px;border-radius:var(--r-pill);font-weight:500;color:var(--text-2)}
 .segmented button.active{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
@@ -207,8 +209,23 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
 
 .bottom-actions{display:none}
 @media (max-width:640px){
-  .bottom-actions{display:flex;position:fixed;bottom:0;left:0;right:0;gap:8px;padding:10px 16px;
+  body{overflow-x:hidden}
+  .bottom-actions{display:flex;position:fixed;bottom:0;left:0;right:0;gap:8px;
+    padding:10px 16px calc(10px + env(safe-area-inset-bottom));
     background:var(--surface);border-top:1px solid var(--border);z-index:10}
   .bottom-actions .btn{flex:1}
+  main.container{padding-bottom:76px}
+
+  /* Topbar: twee rijen i.p.v. alles op één lijn proppen */
+  .topbar{height:auto}
+  .topbar-inner{flex-wrap:wrap;row-gap:10px;height:auto;padding:12px 0}
+  .wordmark{order:1}
+  .topbar-actions{order:2;margin-left:auto;gap:6px}
   .topbar-actions .btn span{display:none}
+  #btnTransfer,#btnLog{display:none} /* al aanwezig onderaan via .bottom-actions */
+  .topbar-mid{order:3;flex:1 1 100%;flex-direction:column;align-items:stretch;gap:8px}
+  .tabs{width:100%}
+  .tabs a{flex:1;text-align:center}
+  .segmented{margin-left:0;width:100%}
+  .segmented button{flex:1}
 }
