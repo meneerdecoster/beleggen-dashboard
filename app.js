@@ -78,6 +78,118 @@ async function refreshLivePrices() {
   render();
 }
 
+// ---------- Face ID (WebAuthn platform-authenticator) ----------
+// Puur client-side toestelslot: er is geen server om de handtekening te verifiëren,
+// maar dat hoeft ook niet. navigator.credentials.get() slaagt enkel als het juiste
+// private sleutel-materiaal in de Secure Enclave van dít toestel wordt ontgrendeld met
+// Face ID/Touch ID — dat kan een aanvaller zonder jouw gezicht/vinger niet vervalsen,
+// ook al kent hij de rest van de code. Zonder geregistreerde Face ID blijft de pagina
+// gewoon werken zoals vroeger (token-ontgrendeling, geen extra stap).
+function b64urlToBuf(b64url) {
+  const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64url.length / 4) * 4, '=');
+  const bin = atob(b64);
+  const buf = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+  return buf.buffer;
+}
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function webAuthnSupported() {
+  return !!(window.PublicKeyCredential && navigator.credentials);
+}
+function getFaceIdCredId() {
+  return localStorage.getItem('vermogen_faceid_cred');
+}
+function hasFaceId() {
+  return webAuthnSupported() && !!getFaceIdCredId();
+}
+async function registerFaceId() {
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const userId = crypto.getRandomValues(new Uint8Array(16));
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { name: 'Vermogen' },
+      user: { id: userId, name: 'vermogen', displayName: 'Vermogen' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      timeout: 60000
+    }
+  });
+  if (!cred) throw new Error('geen credential');
+  localStorage.setItem('vermogen_faceid_cred', bufToB64url(cred.rawId));
+  return true;
+}
+async function verifyFaceId() {
+  const credId = getFaceIdCredId();
+  if (!credId) return false;
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  await navigator.credentials.get({
+    publicKey: {
+      challenge,
+      allowCredentials: [{ id: b64urlToBuf(credId), type: 'public-key' }],
+      userVerification: 'required',
+      timeout: 60000
+    }
+  });
+  return true; // gooit een exception als het faalt/geannuleerd wordt
+}
+function disableFaceId() {
+  localStorage.removeItem('vermogen_faceid_cred');
+}
+
+async function maybeOfferFaceIdSetup() {
+  if (!webAuthnSupported() || hasFaceId()) return;
+  if (!confirm('Wil je deze pagina voortaan enkel met Face ID/Touch ID op dit toestel ontgrendelen? (Handig als je ze toevoegt aan je beginscherm.)')) return;
+  try {
+    await registerFaceId();
+    toast('✓ Face ID ingesteld voor dit toestel');
+  } catch (e) {
+    alert('Instellen van Face ID is niet gelukt (geannuleerd of niet ondersteund).');
+  }
+}
+
+document.getElementById('btnFaceId').addEventListener('click', async () => {
+  if (hasFaceId()) {
+    if (confirm('Face ID staat aan voor dit toestel. Uitzetten?')) { disableFaceId(); toast('Face ID uitgezet voor dit toestel'); }
+    return;
+  }
+  if (!webAuthnSupported()) { alert('Dit toestel/deze browser ondersteunt geen Face ID/Touch ID via het web.'); return; }
+  try {
+    await registerFaceId();
+    toast('✓ Face ID ingesteld voor dit toestel');
+  } catch (e) {
+    alert('Instellen van Face ID is niet gelukt (geannuleerd of niet ondersteund).');
+  }
+});
+
+async function runFaceIdGate() {
+  if (!hasFaceId()) { document.getElementById('unlock').hidden = false; tryAutoUnlock(); return; }
+  const gate = document.getElementById('faceidGate');
+  const errEl = document.getElementById('faceidError');
+  gate.hidden = false;
+  async function attempt(auto) {
+    errEl.textContent = '';
+    if (!auto) document.getElementById('faceidUnlockBtn').textContent = 'Bezig…';
+    try {
+      await verifyFaceId();
+      gate.hidden = true;
+      document.getElementById('unlock').hidden = false;
+      tryAutoUnlock();
+    } catch (e) {
+      errEl.textContent = 'Face ID mislukt of geannuleerd. Probeer opnieuw.';
+    } finally {
+      document.getElementById('faceidUnlockBtn').textContent = '🔒 Ontgrendel met Face ID';
+    }
+  }
+  document.getElementById('faceidUnlockBtn').addEventListener('click', () => attempt(false));
+  attempt(true); // meteen proberen bij opstart (telt als gebruikersactie binnen "Toevoegen aan beginscherm"-launch)
+}
+
 // ---------- Token / unlock ----------
 function getToken() {
   return localStorage.getItem('vermogen_token') || sessionStorage.getItem('vermogen_token');
@@ -108,6 +220,7 @@ document.getElementById('unlockBtn').addEventListener('click', async () => {
     setToken(token, remember);
     STATE.data = data;
     showApp();
+    maybeOfferFaceIdSetup();
   } catch (e) {
     if (e.status === 401) errEl.textContent = 'Dit token werkt niet (meer). Misschien verlopen?';
     else if (e.status === 404) errEl.textContent = `Het token heeft geen toegang tot de repo "${CONFIG.dataRepo}".`;
@@ -806,5 +919,5 @@ window.addEventListener('keydown', (e) => {
   const savedTheme = localStorage.getItem('vermogen_theme');
   if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
   STATE.route = location.hash.replace('#/', '') || 'overzicht';
-  tryAutoUnlock();
+  runFaceIdGate();
 })();
