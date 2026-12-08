@@ -344,7 +344,31 @@ function renderTxRow(tx, compact) {
 
 // ---------- Historiek ----------
 let histFilterType = 'alles';
+function renderSnapshotTable() {
+  const el = document.getElementById('snapshotTable');
+  const snaps = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
+  if (snaps.length === 0) { el.innerHTML = '<tbody><tr><td class="row-sub">Nog geen momentopnamen.</td></tr></tbody>'; return; }
+  let html = `<thead><tr><th style="text-align:left">Datum</th><th>Mijn ETF's</th><th>Gezin ETF's</th><th>Zilver</th><th>Bitcoin</th><th>Mijn cash</th><th>Gezin cash</th><th>Totaal</th><th>Groei</th></tr></thead><tbody>`;
+  for (const s of snaps) {
+    const blur = STATE.privacy ? 'num-blur' : '';
+    html += `<tr>
+      <td style="text-align:left">${fmtDate(s.date)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.mijnEtf)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.gezinEtf)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.zilver)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.bitcoin)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.mijnCash)}</td>
+      <td class="num ${blur}">${fmtEUR.format(s.gezinCash)}</td>
+      <td class="num ${blur}" style="font-weight:600">${fmtEUR.format(s.totaal)}</td>
+      <td><span class="pill ${s.groeiPct >= 0 ? 'gain' : 'loss'}">${fmtPct(s.groeiPct)}</span></td>
+    </tr>`;
+  }
+  html += '</tbody>';
+  el.innerHTML = html;
+}
+
 function renderHistoriek() {
+  renderSnapshotTable();
   const filtersEl = document.getElementById('histFilters');
   const types = [['alles', 'Alles'], ['transfer', 'Verplaatsing'], ['buy', 'Koop'], ['sell', 'Verkoop']];
   filtersEl.innerHTML = types.map(([key, label]) =>
