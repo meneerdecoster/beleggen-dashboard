@@ -564,6 +564,17 @@ function renderOverzicht() {
   for (const tx of recent) recentEl.appendChild(renderTxRow(tx, true));
 }
 
+// vriendelijke namen voor de positiekeuze
+function posLabel(p) {
+  if (p.assetClass === 'bitcoin') return 'Bitcoin';
+  if (p.assetClass === 'zilver') return 'Zilver';
+  const kind = /bond|aggregate|obligat/i.test(p.name) ? 'Obligaties' : 'Aandelen';
+  return `${kind} ${p.pot === 'gezin' ? 'Gezin' : 'Mich'}`;
+}
+function posOrder(p) {
+  const l = posLabel(p);
+  return ['Aandelen Mich', 'Aandelen Gezin', 'Obligaties Mich', 'Obligaties Gezin', 'Bitcoin', 'Zilver'].indexOf(l) + 1 || 99;
+}
 const shortName = (n) => n.replace(/\s*UCITS\s*ETF.*$/i, '').replace(/\s*\((Acc|Dist)\)\s*$/i, '').replace(/\s+ETP$/i, '').trim();
 function positionGlyph(p) {
   if (p.assetClass === 'bitcoin') return '₿';
@@ -960,7 +971,9 @@ function openTransferDrawer() {
 function openLogDrawer() {
   const positions = STATE.data.positions || [];
   const accounts = getAccountsFlat();
-  const posOptions = positions.map(p => `<option value="${p.id}">${p.name} (${p.ticker})</option>`).join('') + '<option value="__new">+ Nieuwe positie</option>';
+  const ordered = [...positions].sort((a, b) => posOrder(a) - posOrder(b));
+  const posChoices = ordered.map(p => `<button type="button" class="choice" data-id="${p.id}">
+      <span class="choice-dot" style="background:${assetColor(p.assetClass)}"></span><span>${posLabel(p)}</span></button>`).join('');
   const acctOptions = accounts.map(a => `<option value="${a.pot}:${a.key}">${a.label} · ${a.pot === 'mijn' ? 'Mijn' : 'Gezin'}</option>`).join('');
   openDrawer(`
     <div class="drawer-head"><strong>Transactie loggen</strong><button class="icon-btn" data-close>✕</button></div>
@@ -968,7 +981,12 @@ function openLogDrawer() {
       <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
       <div id="step1">
         <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Cash</button></div>
-        <div class="field"><label>Positie</label><select id="lPos">${posOptions}</select></div>
+        <div class="field"><label>Positie</label>
+          <div class="choices" id="lPosChoices">${posChoices}</div>
+          <input type="hidden" id="lPos" value="${ordered[0]?.id || '__new'}">
+          <div class="choice-info" id="lPosInfo"></div>
+          <button type="button" class="link-btn" id="lNewPosBtn">+ Andere/nieuwe positie</button>
+        </div>
         <div id="newPosFields" hidden>
           <div class="field"><label>Naam</label><input type="text" id="lNewName"></div>
           <div class="field"><label>Ticker</label><input type="text" id="lNewTicker"></div>
@@ -983,6 +1001,7 @@ function openLogDrawer() {
         <div id="lErr" class="err"></div>
         <button class="btn btn-primary btn-full" id="lNext" disabled>Volgende</button>
       </div>
+      <div id="step2" hidden></div>
     </div>
   `);
   let txType = 'buy';
@@ -996,7 +1015,26 @@ function openLogDrawer() {
     lAcct = document.getElementById('lAcct'), lDate = document.getElementById('lDate'), lNote = document.getElementById('lNote'),
     lCalc = document.getElementById('lCalc'), lErr = document.getElementById('lErr'), lNext = document.getElementById('lNext');
   lDate.value = new Date().toISOString().slice(0, 10);
-  lPos.addEventListener('change', () => { newPosFields.hidden = lPos.value !== '__new'; validate(); });
+  function selectPos(id) {
+    lPos.value = id;
+    drawerEl.querySelectorAll('#lPosChoices .choice').forEach(c => c.classList.toggle('active', c.dataset.id === id));
+    newPosFields.hidden = id !== '__new';
+    document.getElementById('lNewPosBtn').hidden = id === '__new';
+    const p = positions.find(x => x.id === id);
+    const info = document.getElementById('lPosInfo');
+    if (p) {
+      const price = livePriceFor(p) ?? p.price;
+      info.innerHTML = `${p.name} · ${p.ticker}<br>In bezit: ${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${price ? ' · koers ' + fmtNum(price) : ''}`;
+      lPrice.placeholder = price ? String(price) : '';
+      // rekening mee laten volgen met de pot van de positie
+      const [ap] = lAcct.value.split(':');
+      if (ap !== p.pot) { const i = accounts.findIndex(a => a.pot === p.pot); if (i >= 0) lAcct.selectedIndex = i; }
+    } else info.textContent = '';
+    validate();
+  }
+  drawerEl.querySelectorAll('#lPosChoices .choice').forEach(c => c.addEventListener('click', () => selectPos(c.dataset.id)));
+  document.getElementById('lNewPosBtn').addEventListener('click', () => selectPos('__new'));
+  setTimeout(() => selectPos(lPos.value), 0);
 
   function validate() {
     lErr.textContent = '';
@@ -1019,6 +1057,8 @@ function openLogDrawer() {
     const req = {
       id: genId(), type: txType, date: lDate.value,
       position: posName, ticker: posTicker, quantity: qty, price, fees,
+      positionId: lPos.value === '__new' ? null : lPos.value,
+      positionLabel: lPos.value === '__new' ? 'Nieuwe positie' : posLabel(positions.find(p => p.id === lPos.value)),
       cashAccount: ak, pot: ap, note: lNote.value || null
     };
     showClaudeStep(req);
@@ -1129,14 +1169,14 @@ Verwacht na verwerking: ${req._preview.fromLabel} ${fmtEUR.format(req._preview.f
 ID: ${req.id}
 Type: ${req.type === 'buy' ? 'aankoop' : 'verkoop'}
 Datum: ${req.date}
-Positie: ${req.position} (${req.ticker})
+Positie: ${req.positionLabel ? req.positionLabel + ' — ' : ''}${req.position} (${req.ticker})
 Aantal: ${req.quantity}
 Koers: ${req.price}
 Kosten: ${fmtEUR.format(req.fees)}
 Rekening: ${ACCOUNT_LABELS[req.cashAccount] || req.cashAccount} (${req.pot})
 Notitie: ${req.note || '—'}
 Totaalbedrag: ${fmtEUR.format(total)}`;
-    jsonObj = { id: req.id, type: req.type, date: req.date, position: req.position, ticker: req.ticker, quantity: req.quantity, price: req.price, fees: req.fees, cashAccount: req.cashAccount, pot: req.pot, note: req.note };
+    jsonObj = { id: req.id, type: req.type, date: req.date, positionId: req.positionId || null, position: req.position, ticker: req.ticker, quantity: req.quantity, price: req.price, fees: req.fees, cashAccount: req.cashAccount, pot: req.pot, note: req.note };
   } else if (req.type === 'cash') {
     const potName = req.pot === 'mijn' ? 'Mijn' : 'Gezin';
     human = `[Vermogen-dashboard] Graag verwerken in data.json en Yahoo Finance
