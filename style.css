@@ -186,7 +186,10 @@ table.snap-table th:first-child,table.snap-table td:first-child{position:sticky;
   width:100%;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--border-strong);background:var(--bg)}
 .amount-input{font:600 24px var(--font);padding:10px 12px}
 .chips{display:flex;gap:6px;margin-top:6px}
-.chip{padding:4px 10px;border-radius:var(--r-pill);border:1px solid var(--border-strong);background:var(--surface);font-size:12px}
+.chip{padding:4px 10px;border-radius:var(--r-pill);border:1px solid var(--border-strong);background:var(--surface);font-size:12px;color:var(--text)}
+#cKind{flex-wrap:wrap}
+#cKind .chip{padding:8px 14px;font-size:13px}
+.chip.chip-active{background:var(--primary);color:var(--on-primary);border-color:transparent}
 .preview-card{background:var(--surface-2);border-radius:var(--r-md);padding:var(--s-4);font-size:13px;margin:var(--s-4) 0}
 .preview-card div{display:flex;justify-content:space-between;padding:4px 0}
 .err{color:var(--loss);font-size:12px;margin-top:4px}

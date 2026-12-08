@@ -493,6 +493,7 @@ function renderCashTable(t) {
 
 function txIcon(type) {
   if (type === 'transfer') return '⇄';
+  if (type === 'cash') return '€';
   if (type === 'buy') return '↓';
   if (type === 'sell') return '↑';
   if (type === 'delete') return ICONS.trash;
@@ -502,10 +503,12 @@ function txDescription(tx) {
   if (tx.type === 'transfer') return `Verplaatsing: ${ACCOUNT_LABELS[tx.from?.account] || tx.from?.account} → ${ACCOUNT_LABELS[tx.to?.account] || tx.to?.account}`;
   if (tx.type === 'buy') return `Koop ${tx.quantity}× ${tx.position}`;
   if (tx.type === 'sell') return `Verkoop ${tx.quantity}× ${tx.position}`;
+  if (tx.type === 'cash') return `${CASH_KINDS[tx.kind]?.label || 'Cash'} · ${ACCOUNT_LABELS[tx.account] || tx.account}`;
   return tx.note || tx.type;
 }
 function txAmountDisplay(tx) {
   if (tx.type === 'transfer') return null; // netto 0, geen winst/verlies-kleur
+  if (tx.type === 'cash') return tx.amount;
   if (tx.type === 'buy') return -(tx.quantity * tx.price + (tx.fees || 0));
   if (tx.type === 'sell') return (tx.quantity * tx.price - (tx.fees || 0));
   return null;
@@ -675,7 +678,7 @@ function renderHistoriek() {
   renderSnapshotChart();
   renderSnapshotTable();
   const filtersEl = document.getElementById('histFilters');
-  const types = [['alles', 'Alles'], ['transfer', 'Verplaatsing'], ['buy', 'Koop'], ['sell', 'Verkoop']];
+  const types = [['alles', 'Alles'], ['transfer', 'Verplaatsing'], ['buy', 'Koop'], ['sell', 'Verkoop'], ['cash', 'Rente / cash']];
   filtersEl.innerHTML = types.map(([key, label]) =>
     `<button class="filter-chip ${histFilterType === key ? 'active' : ''}" data-type="${key}">${label}</button>`
   ).join('');
@@ -860,7 +863,7 @@ function openLogDrawer() {
     <div class="drawer-body">
       <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
       <div id="step1">
-        <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button></div>
+        <div class="segmented2" id="buySell"><button class="active" data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button data-t="cash">Rente / cash</button></div>
         <div class="field"><label>Positie</label><select id="lPos">${posOptions}</select></div>
         <div id="newPosFields" hidden>
           <div class="field"><label>Naam</label><input type="text" id="lNewName"></div>
@@ -881,6 +884,7 @@ function openLogDrawer() {
   let txType = 'buy';
   drawerEl.querySelectorAll('#buySell button').forEach(b => b.addEventListener('click', () => {
     drawerEl.querySelectorAll('#buySell button').forEach(x => x.classList.remove('active'));
+    if (b.dataset.t === 'cash') { openCashDrawer(); return; }
     b.classList.add('active'); txType = b.dataset.t; validate();
   }));
   const lPos = document.getElementById('lPos'), newPosFields = document.getElementById('newPosFields'),
@@ -914,6 +918,77 @@ function openLogDrawer() {
       cashAccount: ak, pot: ap, note: lNote.value || null
     };
     showClaudeStep(req);
+  });
+}
+
+const CASH_KINDS = {
+  rente: { label: 'Rente', sign: 1 },
+  dividend: { label: 'Dividend', sign: 1 },
+  storting: { label: 'Storting', sign: 1 },
+  opname: { label: 'Opname', sign: -1 },
+  kosten: { label: 'Kosten', sign: -1 },
+};
+function openCashDrawer() {
+  const accounts = getAccountsFlat();
+  const options = accounts.map(a => `<option value="${a.pot}:${a.key}">${a.label} · ${a.pot === 'mijn' ? 'Mijn' : 'Gezin'} (${fmtEUR.format(a.amount)})</option>`).join('');
+  openDrawer(`
+    <div class="drawer-head"><strong>Transactie loggen</strong><button class="icon-btn" data-close>✕</button></div>
+    <div class="drawer-body">
+      <div class="drawer-steps">1 Invullen — 2 Doorgeven aan Claude</div>
+      <div id="step1">
+        <div class="segmented2" id="txSwitch"><button data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button class="active" data-t="cash">Rente / cash</button></div>
+        <div class="field"><label>Soort</label>
+          <div class="chips" id="cKind">${Object.entries(CASH_KINDS).map(([k, v], i) => `<button class="chip ${i === 0 ? 'chip-active' : ''}" data-k="${k}">${v.label}</button>`).join('')}</div>
+        </div>
+        <div class="field"><label>Rekening</label><select id="cAcct">${options}</select></div>
+        <div class="field"><label>Bedrag (€)</label><input type="number" step="0.01" inputmode="decimal" id="cAmount" class="amount-input" placeholder="0,00"></div>
+        <div class="field"><label>Datum</label><input type="date" id="cDate"></div>
+        <div class="field"><label>Notitie (optioneel)</label><input type="text" id="cNote" placeholder="bv. rente november"></div>
+        <div id="cPreview" class="preview-card" hidden></div>
+        <div id="cErr" class="err"></div>
+        <button class="btn btn-primary btn-full" id="cNext" disabled>Volgende</button>
+      </div>
+      <div id="step2" hidden></div>
+    </div>
+  `);
+  drawerEl.querySelectorAll('#txSwitch button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.t === 'cash') return;
+    openLogDrawer();
+    drawerEl.querySelector(`#buySell button[data-t="${b.dataset.t}"]`)?.click();
+  }));
+  let kind = 'rente';
+  const cAcct = document.getElementById('cAcct'), cAmount = document.getElementById('cAmount'), cDate = document.getElementById('cDate'),
+    cNote = document.getElementById('cNote'), cPreview = document.getElementById('cPreview'), cErr = document.getElementById('cErr'),
+    cNext = document.getElementById('cNext');
+  cDate.value = new Date().toISOString().slice(0, 10);
+  const tr = accounts.findIndex(a => a.key === 'traderepublic' && a.pot === 'mijn');
+  if (tr >= 0) cAcct.selectedIndex = tr;
+  drawerEl.querySelectorAll('#cKind .chip').forEach(c => c.addEventListener('click', () => {
+    drawerEl.querySelectorAll('#cKind .chip').forEach(x => x.classList.remove('chip-active'));
+    c.classList.add('chip-active'); kind = c.dataset.k; validate();
+  }));
+  function current() { const [p, k] = cAcct.value.split(':'); return accounts.find(a => a.pot === p && a.key === k); }
+  function validate() {
+    cErr.textContent = '';
+    const amt = parseFloat(cAmount.value);
+    const acct = current();
+    let ok = amt > 0;
+    const signed = ok ? amt * CASH_KINDS[kind].sign : 0;
+    if (ok && acct.amount + signed < 0) { cErr.textContent = 'Saldo zou negatief worden.'; ok = false; }
+    cNext.disabled = !ok;
+    cPreview.hidden = !ok;
+    if (ok) cPreview.innerHTML = `<div><span>${acct.label} · ${acct.pot === 'mijn' ? 'Mijn' : 'Gezin'}</span><span>${fmtEUR.format(acct.amount)} → <strong>${fmtEUR.format(acct.amount + signed)}</strong></span></div>`;
+  }
+  [cAcct, cAmount].forEach(el => el.addEventListener('input', validate));
+  validate();
+  cNext.addEventListener('click', () => {
+    const acct = current();
+    const amt = parseFloat(cAmount.value) * CASH_KINDS[kind].sign;
+    showClaudeStep({
+      id: genId(), type: 'cash', kind, date: cDate.value, account: acct.key, pot: acct.pot,
+      amount: amt, currency: 'EUR', note: cNote.value || null,
+      _preview: { label: acct.label, before: acct.amount, after: acct.amount + amt }
+    });
   });
 }
 
@@ -958,6 +1033,18 @@ Rekening: ${ACCOUNT_LABELS[req.cashAccount] || req.cashAccount} (${req.pot})
 Notitie: ${req.note || '—'}
 Totaalbedrag: ${fmtEUR.format(total)}`;
     jsonObj = { id: req.id, type: req.type, date: req.date, position: req.position, ticker: req.ticker, quantity: req.quantity, price: req.price, fees: req.fees, cashAccount: req.cashAccount, pot: req.pot, note: req.note };
+  } else if (req.type === 'cash') {
+    const potName = req.pot === 'mijn' ? 'Mijn' : 'Gezin';
+    human = `[Vermogen-dashboard] Graag verwerken in data.json en Yahoo Finance
+ID: ${req.id}
+Type: ${CASH_KINDS[req.kind].label.toLowerCase()} (cash ${req.amount >= 0 ? 'erbij' : 'eraf'})
+Datum: ${req.date}
+Rekening: ${req._preview.label} (${req.pot})
+Bedrag: ${fmtSigned(req.amount)}
+Notitie: ${req.note || '—'}
+Verwacht na verwerking: ${req._preview.label} ${fmtEUR.format(req._preview.after)}
+Yahoo Finance: cash aanpassen in portefeuille '${potName} cash' (${fmtSigned(req.amount)})`;
+    jsonObj = { id: req.id, type: 'cash', kind: req.kind, date: req.date, account: req.account, pot: req.pot, amount: req.amount, currency: 'EUR', note: req.note };
   } else if (req.type === 'delete') {
     human = `[Vermogen-dashboard] Graag transactie verwijderen
 ID: ${req.id}
