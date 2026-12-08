@@ -1,7 +1,11 @@
 // ===== Vermogen dashboard =====
-// Leest data.json uit de privé repo meneerdecoster/beleggen-data via de GitHub Contents API.
-// Schrijft NOOIT terug naar GitHub of Yahoo Finance: elke actie hier genereert een bericht
-// dat je zelf kopieert en doorstuurt naar Claude, die de echte verwerking doet.
+// Leest EN schrijft data.json in de privé repo meneerdecoster/beleggen-data via de GitHub
+// Contents API, met hetzelfde token dat je al invoert om data.json te lezen. Een aan-/verkoop,
+// cash-mutatie of verplaatsing wordt dus meteen zelf weggeschreven — geen kopiëren/plakken meer.
+// Enkel het Yahoo Finance-deel kan de browser niet zelf doen (geen CORS, geen login daar): dat
+// komt in data.yahooPending terecht en wordt verwerkt door de scheduled task (zie app-topbar-
+// statustekst en Historiek voor openstaande sync-items). Verwijderen en de handmatige
+// "Momentopname toevoegen" lopen wél nog via het kopieer-naar-Claude-stappenplan.
 
 const CONFIG = {
   owner: "meneerdecoster",
@@ -323,6 +327,161 @@ function computeTotals() {
   for (const p of positions) byClass[p.assetClass] = (byClass[p.assetClass] || 0) + p.liveValue;
 
   return { accounts, positions, cashTotal, posTotal, total, gain, gainPct, byClass };
+}
+
+// ---------- Transacties rechtstreeks verwerken (data.json), Yahoo Finance via scheduled task ----------
+function cloneData() { const c = JSON.parse(JSON.stringify(STATE.data)); c._sha = STATE.data._sha; return c; }
+
+async function commitDataJson(data, message) {
+  const token = getToken();
+  if (!token) { const e = new Error('geen token'); e.status = 0; throw e; }
+  const toSend = { ...data };
+  const sha = toSend._sha;
+  delete toSend._sha;
+  const body = {
+    message,
+    content: btoa(unescape(encodeURIComponent(JSON.stringify(toSend, null, 2)))),
+    sha, branch: CONFIG.branch
+  };
+  const url = `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/contents/${CONFIG.dataPath}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!res.ok) { const e = new Error('commit failed'); e.status = res.status; throw e; }
+  const json = await res.json();
+  toSend._sha = json.content.sha;
+  return toSend;
+}
+
+function pushYahooPending(data, entry) {
+  if (!data.yahooPending) data.yahooPending = [];
+  data.yahooPending.push({
+    id: genId(), date: entry.date, pot: entry.pot, ticker: entry.ticker || null,
+    sharesDelta: entry.sharesDelta || 0, cashDelta: entry.cashDelta || 0, note: entry.note
+  });
+}
+
+function applyTransfer(data, req) {
+  data.accounts[req.from.pot][req.from.account] -= req.amount;
+  data.accounts[req.to.pot][req.to.account] += req.amount;
+  data.transactions.push({ id: req.id, type: 'transfer', date: req.date, from: req.from, to: req.to, amount: req.amount, currency: 'EUR', note: req.note });
+  if (req.from.pot !== req.to.pot) {
+    const otherLabel = (p) => p === 'mijn' ? 'Mijn' : 'Gezin';
+    pushYahooPending(data, { date: req.date, pot: req.from.pot, cashDelta: -req.amount, note: `Verplaatsing naar ${otherLabel(req.to.pot)}` });
+    pushYahooPending(data, { date: req.date, pot: req.to.pot, cashDelta: req.amount, note: `Verplaatsing van ${otherLabel(req.from.pot)}` });
+  }
+}
+
+function guessAssetClass(name) {
+  if (/bitcoin/i.test(name || '')) return 'bitcoin';
+  if (/zilver|silver/i.test(name || '')) return 'zilver';
+  if (/bond|aggregate|obligat/i.test(name || '')) return 'bond';
+  return 'etf';
+}
+
+function applyTrade(data, req) {
+  const total = req.quantity * req.price + (req.type === 'buy' ? req.fees : -req.fees);
+  let pos = req.positionId ? data.positions.find(p => p.id === req.positionId) : null;
+  if (!pos) {
+    pos = {
+      id: 'pos-' + genId().toLowerCase(), name: req.position, ticker: req.ticker, isin: '',
+      pot: req.pot, assetClass: guessAssetClass(req.position),
+      shares: 0, avgCost: 0, totalCost: 0, marketValue: 0, price: req.price
+    };
+    data.positions.push(pos);
+  }
+  if (req.type === 'buy') {
+    pos.totalCost = (pos.totalCost || 0) + req.quantity * req.price + req.fees;
+    pos.shares = (pos.shares || 0) + req.quantity;
+    pos.avgCost = pos.shares > 0 ? pos.totalCost / pos.shares : 0;
+  } else {
+    const costOut = pos.shares > 0 ? pos.avgCost * req.quantity : 0;
+    pos.shares = Math.max(0, (pos.shares || 0) - req.quantity);
+    pos.totalCost = Math.max(0, (pos.totalCost || 0) - costOut);
+  }
+  pos.price = req.price;
+  pos.marketValue = pos.shares * req.price;
+  data.accounts[req.pot][req.cashAccount] += (req.type === 'buy' ? -total : total);
+  data.transactions.push({ id: req.id, type: req.type, date: req.date, positionId: pos.id, position: req.position, ticker: req.ticker, quantity: req.quantity, price: req.price, fees: req.fees, cashAccount: req.cashAccount, pot: req.pot, note: req.note });
+  pushYahooPending(data, {
+    date: req.date, pot: req.pot, ticker: req.ticker,
+    sharesDelta: req.type === 'buy' ? req.quantity : -req.quantity,
+    cashDelta: req.type === 'buy' ? -total : total,
+    note: `${req.type === 'buy' ? 'Aankoop' : 'Verkoop'} ${req.quantity}× ${req.ticker} @ ${req.price}`
+  });
+}
+
+function applyCash(data, req) {
+  data.accounts[req.pot][req.account] += req.amount;
+  data.transactions.push({ id: req.id, type: 'cash', kind: req.kind, date: req.date, account: req.account, pot: req.pot, amount: req.amount, currency: 'EUR', note: req.note });
+  pushYahooPending(data, { date: req.date, pot: req.pot, cashDelta: req.amount, note: `${CASH_KINDS[req.kind].label} (${fmtSigned(req.amount)})` });
+}
+
+function applyReqToData(data, req) {
+  if (req.type === 'transfer') applyTransfer(data, req);
+  else if (req.type === 'buy' || req.type === 'sell') applyTrade(data, req);
+  else if (req.type === 'cash') applyCash(data, req);
+  else throw new Error('onbekend type: ' + req.type);
+}
+
+async function submitDirect(req, hostEl) {
+  const root = hostEl || document.getElementById('step2');
+  if (!hostEl) { document.getElementById('step1').hidden = true; root.hidden = false; }
+  root.innerHTML = `<div class="claude-card"><div class="claude-card-body" style="text-align:center;padding:28px 16px">
+    <p style="color:var(--text-2)">Bezig met verwerken…</p></div></div>`;
+
+  const successHtml = () => `
+    <div class="claude-card">
+      <div class="claude-card-head"><span class="pill gain">✓ Verwerkt</span><span class="hist-sub">${req.id}</span></div>
+      <div class="claude-card-body">
+        <p style="color:var(--text-2);font-size:13px">data.json is meteen bijgewerkt. Yahoo Finance volgt automatisch bij de eerstvolgende koersupdate (09u01/12u01/18u01).</p>
+        <button class="btn btn-primary btn-full" data-close>Sluiten</button>
+      </div>
+    </div>`;
+  const failHtml = () => `
+    <div class="claude-card">
+      <div class="claude-card-head"><span class="pill loss">⚠ Mislukt</span><span class="hist-sub">${req.id}</span></div>
+      <div class="claude-card-body">
+        <p style="color:var(--text-2);font-size:13px">Automatisch verwerken is mislukt (netwerk of token). Probeer opnieuw, of stuur het bericht hieronder zelf naar Claude als back-up.</p>
+        <button class="btn btn-primary btn-full" id="retryBtn">Opnieuw proberen</button>
+        <details style="margin-top:10px"><summary>Toon bericht voor Claude (back-up)</summary><div class="claude-msg">${buildMessage(req).replace(/</g, '&lt;')}</div></details>
+        <button class="btn btn-full" id="copyBtnFallback" style="margin-top:8px">⧉ Kopieer bericht</button>
+        <button class="btn btn-full" style="margin-top:8px" data-close>Sluiten</button>
+      </div>
+    </div>`;
+
+  async function attempt(retryOnConflict) {
+    try {
+      const data = cloneData();
+      applyReqToData(data, req);
+      const committed = await commitDataJson(data, `App: ${txDescription(req)} (${req.id})`);
+      STATE.data = committed;
+      reconcilePending();
+      render();
+      root.innerHTML = successHtml();
+      root.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
+      toast('✓ Verwerkt');
+    } catch (e) {
+      if (e.status === 409 && retryOnConflict) {
+        try {
+          STATE.data = await fetchData(getToken());
+          return attempt(false);
+        } catch (e2) { /* val door naar foutstate */ }
+      }
+      root.innerHTML = failHtml();
+      root.querySelector('#retryBtn').addEventListener('click', () => submitDirect(req, hostEl));
+      root.querySelector('#copyBtnFallback').addEventListener('click', () => {
+        navigator.clipboard.writeText(buildMessage(req));
+        addPending(req);
+        renderPendingBanner();
+        toast('Gekopieerd — plak dit in je Claude-chat');
+      });
+      root.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeDrawer));
+    }
+  }
+  await attempt(true);
 }
 
 // ---------- Render ----------
@@ -790,6 +949,19 @@ function renderHistoriek() {
     renderHistoriek();
   }));
 
+  // Yahoo Finance-sync nog te doen (data.json is al bijgewerkt, enkel de Yahoo Finance-
+  // spiegel moet nog volgen bij de eerstvolgende scheduled koersupdate)
+  for (const y of (STATE.data.yahooPending || []).filter(y => potMatches(y.pot))) {
+    const div = document.createElement('div');
+    div.className = 'hist-row is-pending';
+    div.innerHTML = `<span class="hist-date">${fmtDate(y.date)}</span>
+      <span class="hist-icon">◷</span>
+      <div><div class="row-name">${y.note}</div>
+        <div class="hist-sub">${fmtDate(y.date)} · verwerkt in data.json, Yahoo Finance volgt nog</div></div>
+      <span class="pill pending">Yahoo Finance synct nog</span>`;
+    listEl.appendChild(div);
+  }
+
   let txs = [...(STATE.data.transactions || [])];
   txs = txs.filter(txPotMatches);
   if (histFilterType !== 'alles') txs = txs.filter(t => t.type === histFilterType);
@@ -972,7 +1144,7 @@ function openTransferDrawer() {
       amount: amt, currency: 'EUR', note: fNote.value || null,
       _preview: { fromLabel: fromAcct.label, toLabel: toAcct.label, fromAfter: fromAcct.amount - amt, toAfter: toAcct.amount + amt }
     };
-    showClaudeStep(req);
+    submitDirect(req);
   });
 }
 
@@ -1069,7 +1241,7 @@ function openLogDrawer() {
       positionLabel: lPos.value === '__new' ? 'Nieuwe positie' : posLabel(positions.find(p => p.id === lPos.value)),
       cashAccount: ak, pot: ap, note: lNote.value || null
     };
-    showClaudeStep(req);
+    submitDirect(req);
   });
 }
 
@@ -1136,7 +1308,7 @@ function openCashDrawer() {
   cNext.addEventListener('click', () => {
     const acct = current();
     const amt = parseFloat(cAmount.value) * CASH_KINDS[kind].sign;
-    showClaudeStep({
+    submitDirect({
       id: genId(), type: 'cash', kind, date: cDate.value, account: acct.key, pot: acct.pot,
       amount: amt, currency: 'EUR', note: cNote.value || null,
       _preview: { label: acct.label, before: acct.amount, after: acct.amount + amt }
