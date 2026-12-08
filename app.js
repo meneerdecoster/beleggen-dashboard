@@ -9,12 +9,11 @@ const CONFIG = {
   dataPath: "data.json",
   branch: "main",
   claudeUrl: "https://claude.ai/", // pas aan naar je eigen projectchat-link indien gewenst
-  // Yahoo Finance's eigen quote-API staat geen rechtstreekse browseraanvragen toe (CORS),
-  // dus deze gratis publieke CORS-proxy haalt de koers op. Enkel tickersymbolen gaan erdoor,
-  // nooit je bedragen, aantallen of accountgegevens. Als deze proxy ooit offline is, valt de
-  // pagina gewoon terug op de laatst gekende koers/waarde uit data.json.
-  priceProxy: "https://api.allorigins.win/raw?url=",
-  priceRefreshMs: 5 * 60 * 1000 // elke 5 min automatisch verversen
+  // Yahoo Finance's eigen quote-API staat geen rechtstreekse browseraanvragen toe (CORS), en
+  // gratis publieke CORS-proxy's bleken onbetrouwbaar. In plaats daarvan ververst een
+  // scheduled task de koersen rechtstreeks in data.json (3x per werkdag); deze pagina haalt
+  // gewoon periodiek het nieuwste data.json op, zodat je altijd de laatst geweten koersen ziet.
+  dataRefreshMs: 5 * 60 * 1000 // elke 5 min automatisch data.json opnieuw ophalen
 };
 
 const ACCOUNT_LABELS = {
@@ -43,40 +42,27 @@ let STATE = {
   route: 'overzicht',
   pending: loadPending(),
   privacy: false,
-  livePrices: {}, // ticker -> { price, time, ok }
   pricesStatus: 'idle' // idle | loading | ok | error
 };
 
-// ---------- Live koersen ----------
-async function fetchLivePrice(ticker) {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}`;
-  const res = await fetch(CONFIG.priceProxy + encodeURIComponent(url));
-  if (!res.ok) throw new Error('proxy http ' + res.status);
-  const json = await res.json();
-  const result = json?.chart?.result?.[0];
-  const price = result?.meta?.regularMarketPrice;
-  if (typeof price !== 'number') throw new Error('geen koers in antwoord');
-  return { price, time: result.meta.regularMarketTime ? result.meta.regularMarketTime * 1000 : Date.now() };
-}
-
-async function refreshLivePrices() {
+// ---------- Koersen verversen (data.json opnieuw ophalen) ----------
+// Er is geen betrouwbare live-koersbron meer in de browser; een scheduled task werkt
+// data.json zelf 3x per werkdag bij (09u01, 12u01, 18u01) met koersen rechtstreeks van
+// Yahoo Finance. Verversen hier betekent dus: het nieuwste data.json ophalen bij GitHub.
+async function refreshFromGitHub() {
   if (!STATE.data) return;
-  const tickers = [...new Set((STATE.data.positions || []).map(p => p.ticker))];
-  if (tickers.length === 0) return;
+  const token = getToken();
+  if (!token) return;
   STATE.pricesStatus = 'loading';
-  const results = await Promise.allSettled(tickers.map(t => fetchLivePrice(t)));
-  let anyOk = false;
-  results.forEach((r, i) => {
-    const ticker = tickers[i];
-    if (r.status === 'fulfilled') {
-      STATE.livePrices[ticker] = { ...r.value, ok: true };
-      anyOk = true;
-    } else {
-      // behoud een eventueel eerder gelukte live koers; anders blijft hij gewoon afwezig
-      if (!STATE.livePrices[ticker]) STATE.livePrices[ticker] = { ok: false };
-    }
-  });
-  STATE.pricesStatus = anyOk ? 'ok' : 'error';
+  render();
+  try {
+    const data = await fetchData(token);
+    STATE.data = data;
+    STATE.pricesStatus = 'ok';
+    reconcilePending();
+  } catch (e) {
+    STATE.pricesStatus = 'error';
+  }
   render();
 }
 
@@ -262,8 +248,8 @@ function showApp() {
   document.getElementById('unlock').hidden = true;
   document.getElementById('app').hidden = false;
   render();
-  refreshLivePrices();
-  setInterval(refreshLivePrices, CONFIG.priceRefreshMs);
+  refreshFromGitHub();
+  setInterval(refreshFromGitHub, CONFIG.dataRefreshMs);
 }
 
 // ---------- Pending (localStorage) ----------
@@ -318,20 +304,15 @@ function getAccountsFlat() {
   return out;
 }
 
-function livePriceFor(position) {
-  const live = STATE.livePrices[position.ticker];
-  return live && live.ok ? live.price : null;
-}
 function currentValueFor(position) {
-  const live = livePriceFor(position);
-  return live != null ? position.shares * live : position.marketValue;
+  return position.marketValue;
 }
 
 function computeTotals() {
   const accounts = getAccountsFlat().filter(a => potMatches(a.pot));
   const cashTotal = accounts.reduce((s, a) => s + a.amount, 0);
   const positions = (STATE.data.positions || []).filter(p => potMatches(p.pot))
-    .map(p => ({ ...p, liveValue: currentValueFor(p), isLive: livePriceFor(p) != null }));
+    .map(p => ({ ...p, liveValue: currentValueFor(p) }));
   const posTotal = positions.reduce((s, p) => s + p.liveValue, 0);
   const costTotal = positions.reduce((s, p) => s + p.totalCost, 0);
   const total = cashTotal + posTotal;
@@ -489,13 +470,10 @@ function renderOverzicht() {
   document.getElementById('heroLabel').textContent = 'Totaal vermogen' + potSuffix;
 
   // status/verversen
-  const anyLive = t.positions.some(p => p.isLive);
   let status, statusCls;
-  if (STATE.pricesStatus === 'loading' && !anyLive) { status = 'Koersen laden…'; statusCls = ''; }
-  else if (anyLive) {
-    const latest = Math.max(...t.positions.filter(p => p.isLive).map(p => STATE.livePrices[p.ticker].time));
-    status = `Live · ${new Date(latest).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}`; statusCls = 'is-live';
-  } else {
+  if (STATE.pricesStatus === 'loading') { status = 'Koersen verversen…'; statusCls = ''; }
+  else if (STATE.pricesStatus === 'error') { status = 'Verversen mislukt'; statusCls = 'is-stale'; }
+  else {
     const bd = STATE.data.meta?.baselineDate;
     status = `Koersen van ${bd ? fmtShortDate(bd) : '—'}`; statusCls = 'is-stale';
   }
@@ -552,7 +530,7 @@ function renderOverzicht() {
       <span class="avatar" style="background:${assetColor(p.assetClass)}">${positionGlyph(p)}</span>
       <div class="row-main">
         <div class="row-name">${shortName(p.name)}</div>
-        <div class="row-sub">${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${potTxt}${p.isLive ? ' · <span class="live-tag">live</span>' : ''}</div>
+        <div class="row-sub">${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${potTxt}</div>
       </div>
       <div class="row-value">
         <div class="row-amount num"><span class="${blurCls()}">${fmtEUR.format(p.liveValue)}</span></div>
@@ -1053,7 +1031,7 @@ function openLogDrawer() {
     const p = positions.find(x => x.id === id);
     const info = document.getElementById('lPosInfo');
     if (p) {
-      const price = livePriceFor(p) ?? p.price;
+      const price = p.price;
       info.innerHTML = `${p.name} · ${p.ticker}<br>In bezit: ${fmtNum(p.shares, 0, 8)} st. · GAK ${fmtNum(p.avgCost)}${price ? ' · koers ' + fmtNum(price) : ''}`;
       lPrice.placeholder = price ? String(price) : '';
       // rekening mee laten volgen met de pot van de positie
@@ -1392,7 +1370,7 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); 
     const b = e.target.closest('#btnRefreshPrices');
     if (!b) return;
     b.classList.add('is-spinning');
-    try { await refreshLivePrices(); } finally { document.getElementById('btnRefreshPrices')?.classList.remove('is-spinning'); }
+    try { await refreshFromGitHub(); } finally { document.getElementById('btnRefreshPrices')?.classList.remove('is-spinning'); }
   });
   STATE.route = location.hash.replace('#/', '') || 'overzicht';
   runFaceIdGate();
