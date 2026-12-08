@@ -1086,8 +1086,27 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { closeDrawer(); closeMenu(); }
 });
 
+// ---------- Automatisch bijwerken ----------
+// iOS houdt de beginscherm-app in het geheugen en toont dan een oude index.html.
+// Bij openen/terugkeren kijken we of er een nieuwere versie online staat en laden die dan via een nieuwe URL (omzeilt de cache).
+const APP_VERSION = document.querySelector('meta[name="app-version"]')?.content;
+async function checkForUpdate() {
+  if (!APP_VERSION) return;
+  try {
+    const html = await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' }).then(r => r.text());
+    const latest = html.match(/name="app-version" content="([^"]+)"/)?.[1];
+    if (!latest || latest === APP_VERSION) return;
+    if (sessionStorage.getItem('vermogen_update_try') === latest) return; // geen eindeloze lus
+    sessionStorage.setItem('vermogen_update_try', latest);
+    location.replace(location.pathname + '?v=' + latest + location.hash);
+  } catch (e) { /* offline: gewoon verder */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); });
+
 // init
 (function init() {
+  checkForUpdate();
   const savedTheme = localStorage.getItem('vermogen_theme');
   if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
   STATE.privacy = localStorage.getItem('vermogen_privacy') === '1';
