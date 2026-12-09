@@ -431,7 +431,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
 .plan-tip ul{margin:0;padding:6px 0 0;list-style:none;border-top:1px solid var(--border)}
 .plan-tip li{display:flex;justify-content:space-between;gap:12px;color:var(--text-2)}
 .plan-tip li span:last-child{font-family:var(--mono)}
-.plan-rules{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-3)}
+.plan-rules{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s-3)}
 .plan-rules>div{background:var(--surface-2);border-radius:var(--r-lg);padding:var(--s-4)}
 .plan-rules b{display:block;font-size:14px}
 .plan-rules>div>span{display:block;font:700 20px/28px var(--font);letter-spacing:-.02em;margin-top:2px}

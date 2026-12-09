@@ -92,7 +92,8 @@ function renderPlanning() {
     <h2 class="block-title">Afspraken</h2>
     <div class="plan-rules">
       <div><b>Vaste storting</b><span class="num">${money(I.vasteStorting, fmtEUR)}</span><p>Ieder elke maand, via een doorlopende opdracht naar de gezamenlijke zichtrekening. Gelijk aan het gewone maandloon van Sévérine.</p></div>
-      <div><b>Vakantiegeld & 13e maand</b><span class="num">juni & januari</span><p>Niet in deze maandplanning. Sévérines vakantiegeld en eindejaarstoelage komen op de gezamenlijke rekening; Michaël stort telkens hetzelfde bedrag bij. Dat geld verdelen jullie dan manueel. Herinneringen staan in de agenda.</p></div>
+      <div><b>Vakantiegeld (juni)</b><span class="num">= vakantie</span><p>Sévérines vakantiegeld komt op de gezamenlijke rekening en Michaël stort hetzelfde bedrag bij. Daarmee betalen jullie de vakantie; wat overblijft gaat naar de buffer of Gezin-ETF.</p></div>
+      <div><b>13e maand (januari)</b><span class="num">vrij te verdelen</span><p>Sévérines eindejaarstoelage en evenveel uit Michaëls 13e maand. Jullie verdelen dat samen: buffer, extra beleggen of iets groters.</p></div>
       <div><b>Overschot Michaël</b><span class="num">${money(I.overschotMichael, fmtEUR)}</span><p>Netto loon min vaste storting gaat elke maand volledig naar de wereld-ETF. Maaltijdcheques en de bedrijfswagen komen het gezin ten goede en worden niet verrekend.</p></div>
       <div><b>Kinderen ten laste</b><span class="num">bij niemand</span><p>Het belastingvoordeel komt via de jaarlijkse teruggave. Die gaat naar de gezamenlijke rekening en wordt in één keer belegd.</p></div>
     </div>
@@ -200,8 +201,8 @@ function drawPlanFlow(M) {
       out += `<text class="pf-in pf-hub" x="${cx}" y="${cy - 14}" text-anchor="middle">${a}</text><text class="pf-in pf-hub" x="${cx}" y="${cy + 3}" text-anchor="middle">${b}</text>`;
       out += `<text class="pf-ina pf-hub ${bl}" x="${cx}" y="${cy + 24}" text-anchor="middle">${fmt(n.v)}</text>`;
     } else if (n.pot) {
-      const cx = n.x + BOX / 2, cy = n.y + n.h / 2;
-      out += `<rect x="${n.x}" y="${n.y}" width="${BOX}" height="${n.h}" rx="12" style="fill:${n.color}"/>`;
+      const cx = n.x + BOX / 2, cy = n.y + n.h / 2, hd = Math.max(n.h, 46);
+      out += `<rect x="${n.x}" y="${cy - hd / 2}" width="${BOX}" height="${hd}" rx="12" style="fill:${n.color}"/>`;
       out += `<text class="pf-in" x="${cx}" y="${cy - 3}" text-anchor="middle">${n.pot.name}</text>`;
       out += `<text class="pf-ina" x="${cx}" y="${cy + 14}" text-anchor="middle"><tspan class="${bl}">${fmt(n.v)}</tspan> · ${Math.round(n.v / M.total * 100)}%</text>`;
     } else {
