@@ -50,9 +50,8 @@ let STATE = {
 };
 
 // ---------- Koersen verversen (data.json opnieuw ophalen) ----------
-// Er is geen betrouwbare live-koersbron meer in de browser; een scheduled task werkt
-// data.json zelf 3x per werkdag bij (09u01, 12u01, 18u01) met koersen rechtstreeks van
-// Yahoo Finance. Verversen hier betekent dus: het nieuwste data.json ophalen bij GitHub.
+// Yahoo Finance is niet rechtstreeks leesbaar in de browser (CORS). Automatisch: data.json
+// opnieuw ophalen. Met de knop: zie refreshPricesLive() hieronder.
 async function refreshFromGitHub() {
   if (!STATE.data) return;
   const token = getToken();
@@ -67,6 +66,51 @@ async function refreshFromGitHub() {
     STATE.pricesStatus = 'error';
   }
   render();
+}
+
+// Knop: live koersen laten ophalen. De app start de GitHub-workflow 'koersen' in de
+// private data-repo (repository_dispatch, werkt met hetzelfde token als bewaren), die
+// Yahoo Finance uitleest en data.json bijwerkt. Daarna data.json opnieuw ophalen tot
+// meta.koersTijd verandert (meestal 20 à 40 seconden).
+let livePriceBusy = false;
+async function refreshPricesLive() {
+  if (!STATE.data || livePriceBusy) return;
+  const token = getToken();
+  if (!token) return;
+  livePriceBusy = true;
+  STATE.pricesStatus = 'loading';
+  render();
+  const before = STATE.data.meta?.koersTijd || STATE.data._koersTijd || '';
+  try {
+    const res = await fetch(`https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/dispatches`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event_type: 'koersen' })
+    });
+    if (!res.ok) throw new Error('dispatch ' + res.status);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 150000) {
+      await new Promise(r => setTimeout(r, 5000));
+      try {
+        const data = await fetchData(token);
+        if ((data.meta?.koersTijd || '') && data.meta.koersTijd !== before) {
+          STATE.data = data;
+          STATE.pricesStatus = 'ok';
+          reconcilePending();
+          render();
+          return;
+        }
+      } catch (e) {}
+    }
+    throw new Error('timeout');
+  } catch (e) {
+    console.warn('Koersen verversen:', e);
+    await refreshFromGitHub();
+    toast(String(e.message).startsWith('dispatch') ? 'Live verversen niet toegelaten met dit token: nieuwste gegevens opgehaald.' : 'Koersen nog niet binnen. Probeer zo dadelijk opnieuw.');
+  } finally {
+    livePriceBusy = false;
+    if (STATE.pricesStatus === 'loading') { STATE.pricesStatus = 'ok'; render(); }
+  }
 }
 
 // ---------- Face ID (WebAuthn platform-authenticator) ----------
@@ -681,7 +725,9 @@ function renderOverzicht() {
   else {
     const bd = STATE.data.meta?.baselineDate;
     const kt = STATE.data._koersTijd && fmtKoersTijd(STATE.data._koersTijd);
-    status = kt ? `Koersen ${kt}` : `Koersen van ${bd ? fmtShortDate(bd) : '—'}`; statusCls = 'is-stale';
+    status = kt ? `Koersen ${kt}` : `Koersen van ${bd ? fmtShortDate(bd) : '—'}`;
+    const age = STATE.data._koersTijd ? Date.now() - new Date(STATE.data._koersTijd).getTime() : Infinity;
+    statusCls = age < 3 * 3600e3 ? 'is-live' : 'is-stale';
   }
   document.getElementById('heroStatus').innerHTML = `<button class="hero-status" id="btnRefreshPrices" title="Koersen verversen"><span class="status-dot ${statusCls}"></span>${status}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>`;
@@ -1785,7 +1831,7 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); 
     const b = e.target.closest('#btnRefreshPrices');
     if (!b) return;
     b.classList.add('is-spinning');
-    try { await refreshFromGitHub(); } finally { document.getElementById('btnRefreshPrices')?.classList.remove('is-spinning'); }
+    try { await refreshPricesLive(); } finally { document.getElementById('btnRefreshPrices')?.classList.remove('is-spinning'); }
   });
   STATE.route = location.hash.replace('#/', '') || 'overzicht';
   runFaceIdGate();
