@@ -770,10 +770,10 @@ function renderOverzicht() {
   const posEl = document.getElementById('positionsList');
   document.getElementById('posCount').textContent = t.positions.length || '';
   const sorted = [...t.positions].sort((a, b) => b.liveValue - a.liveValue);
-  posEl.innerHTML = sorted.length ? sorted.map(p => {
+  const posRow = p => {
     const gain = p.liveValue - p.totalCost;
     const gainPct = p.totalCost > 0 ? (gain / p.totalCost) * 100 : 0;
-    const potTxt = STATE.pot === 'alles' ? ` · ${p.pot === 'gezin' ? 'Gezin' : 'Mijn'}` : '';
+    const potTxt = '';
     return `<div class="row">
       <span class="avatar" style="background:${assetColor(p.assetClass)}">${positionGlyph(p)}</span>
       <div class="row-main">
@@ -784,7 +784,15 @@ function renderOverzicht() {
         <div class="row-amount num"><span class="${blurCls()}">${fmtEUR.format(p.liveValue)}</span></div>
         <div class="row-gain ${gain >= 0 ? 'gain' : 'loss'}"><span class="${blurCls()}">${gain >= 0 ? '+' : '−'}€${Math.round(Math.abs(gain)).toLocaleString('nl-BE')}</span> · ${fmtPct(gainPct)}</div>
       </div></div>`;
-  }).join('') : '<div class="empty">Geen beleggingen in deze weergave.</div>';
+  };
+  if (!sorted.length) posEl.innerHTML = '<div class="empty">Geen beleggingen in deze weergave.</div>';
+  else if (STATE.pot !== 'alles') posEl.innerHTML = sorted.map(posRow).join('');
+  else posEl.innerHTML = [['mijn', 'Mich'], ['gezin', 'Gezin']].map(([pot, lbl]) => {
+    const g = sorted.filter(p => (p.pot === 'gezin' ? 'gezin' : 'mijn') === pot);
+    if (!g.length) return '';
+    const tot = g.reduce((a, p) => a + p.liveValue, 0);
+    return `<div class="pos-group"><span>${lbl}</span><span class="num ${blurCls()}">${fmtEUR.format(tot)}</span></div>` + g.map(posRow).join('');
+  }).join('');
 
   renderCashList(t);
 
