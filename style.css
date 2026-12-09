@@ -461,3 +461,19 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
   .plan-flow-scroll{margin:0 -20px;padding:0 20px}
   .tabbar{grid-template-columns:1fr 1fr 72px 1fr}
 }
+.plan-tx{display:grid;gap:2px}
+.plan-tx-row{display:grid;grid-template-columns:190px minmax(0,1fr) 230px 120px;gap:16px;align-items:center;padding:12px 0;border-top:1px solid var(--border)}
+.plan-tx-row:first-child{border-top:0}
+.plan-tx-kind{justify-self:start;white-space:nowrap;font:600 11px/16px var(--font);text-transform:uppercase;letter-spacing:.05em;padding:3px 9px;border-radius:var(--r-pill);background:var(--surface-2);color:var(--text-2)}
+.plan-tx-row.is-order .plan-tx-kind{background:color-mix(in srgb,var(--c-cash) 14%,transparent);color:var(--c-cash)}
+.plan-tx-row.is-manual .plan-tx-kind{background:color-mix(in srgb,var(--c-etf) 16%,transparent);color:var(--c-etf)}
+.plan-tx-main b{display:block;font-size:15px}
+.plan-tx-main span{display:block;color:var(--text-3);font-size:13px}
+.plan-tx-when{color:var(--text-2);font-size:13px}
+.plan-tx-amt{text-align:right;font-weight:600}
+@media (max-width:640px){
+  .plan-tx-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}
+  .plan-tx-kind{grid-column:1/-1}
+  .plan-tx-when{grid-column:1/2;order:4}
+  .plan-tx-amt{grid-row:2}
+}

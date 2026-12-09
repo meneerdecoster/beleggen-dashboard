@@ -89,6 +89,31 @@ function renderPlanning() {
   </section>
 
   <section class="block">
+    <h2 class="block-title">Maandelijkse overschrijvingen</h2>
+    <p class="block-sub">Wat er elke maand van welke rekening naar welke rekening gaat. Vaste opdrachten stel je één keer in; het beleggen doe je zelf op één vast moment per maand.</p>
+    <div class="plan-tx">
+      ${[
+        ['Komt binnen', 'Loon Sévérine', 'AgODi', 'Gezamenlijke zichtrekening', I.severineNetto, 'Laatste werkdag van de maand', 'auto'],
+        ['Komt binnen', 'Loon Michaël', 'Vanbreda', 'Privérekening Michaël', I.michaelNetto, 'Rond het einde van de maand', 'auto'],
+        ['Komt binnen', 'Groeipakket', 'MyFamily', 'Gezamenlijke zichtrekening', I.groeipakket + I.schooltoeslag, 'Rond de 8e', 'auto'],
+        ['Komt binnen', 'Maaltijdcheques', 'Vanbreda', 'Maaltijdchequekaart', I.maaltijdcheques, 'Per gewerkte dag, voor de supermarkt', 'auto'],
+        ['Doorlopende opdracht', 'Vaste storting Michaël', 'Privérekening Michaël', 'Gezamenlijke zichtrekening', I.vasteStorting, 'De 1e van de maand', 'order'],
+        ['Doorlopende opdracht', 'Naar Gezin-ETF', 'Gezamenlijke zichtrekening', 'MeDirect Gezin', (PLAN.data.posten.find(p => p.post === 'Gezin-ETF') || {}).maand || 0, 'De 2e van de maand', 'order'],
+        ['Doorlopende opdracht', 'Naar wereld-ETF', 'Privérekening Michaël', 'MeDirect Beleggingen', I.overschotMichael, 'De 2e van de maand', 'order'],
+        ['Zelf doen', 'SPYI kopen (Gezin)', 'MeDirect Gezin', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
+        ['Zelf doen', 'SPYI kopen (Mich)', 'MeDirect Beleggingen', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
+        ['Gaat automatisch af', 'Lening, nutsvoorzieningen, verzekeringen', 'Gezamenlijke zichtrekening', 'Bank en leveranciers', M.pots[1].v, 'Domiciliëringen, verspreid over de maand', 'auto'],
+      ].map(([kind, what, from, to, amt, when, cls]) => `<div class="plan-tx-row is-${cls}">
+        <span class="plan-tx-kind">${kind}</span>
+        <div class="plan-tx-main"><b>${esc(what)}</b><span>${esc(from)} → ${esc(to)}</span></div>
+        <div class="plan-tx-when">${esc(when)}</div>
+        <div class="plan-tx-amt num">${amt != null ? money(amt, fmtEUR) : 'saldo'}</div>
+      </div>`).join('')}
+    </div>
+    <p class="plan-foot" style="margin-top:12px">Na de vaste storting en de belegging blijft er op de gezamenlijke rekening genoeg over voor de vaste lasten en de dagelijkse uitgaven. Het bedrag van de vaste lasten is een benadering per maand; sommige kosten komen per kwartaal of per jaar.</p>
+  </section>
+
+  <section class="block">
     <h2 class="block-title">Afspraken</h2>
     <div class="plan-rules">
       <div><b>Vaste storting</b><span class="num">${money(I.vasteStorting, fmtEUR)}</span><p>Ieder elke maand, via een doorlopende opdracht naar de gezamenlijke zichtrekening. Gelijk aan het gewone maandloon van Sévérine.</p></div>
