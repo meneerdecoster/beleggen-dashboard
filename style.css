@@ -383,3 +383,81 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
 .doc-status{font-size:13px;line-height:18px;color:var(--text-2);background:var(--surface-2);border-radius:var(--r-md);padding:10px 12px;margin:-4px 0 var(--s-4)}
 .doc-status.warn{color:var(--loss)}
 .doc-filled{outline:2px solid var(--primary);outline-offset:1px}
+
+/* ===== Planning ===== */
+.plan-head{display:flex;justify-content:space-between;align-items:flex-end;gap:var(--s-4);flex-wrap:wrap;margin:0 0 var(--s-5)}
+.plan-title{font:700 36px/44px var(--font);letter-spacing:-.04em;margin:2px 0 0}
+.plan-badge{display:inline-flex;align-items:center;gap:8px;font:500 13px/18px var(--font);color:var(--text-2);background:var(--surface-2);border-radius:var(--r-pill);padding:7px 14px}
+.plan-badge i{width:7px;height:7px;border-radius:50%;background:var(--c-etf);box-shadow:0 0 0 3px color-mix(in srgb,var(--c-etf) 20%,transparent)}
+#route-planning .block + .block{margin-top:var(--s-5)}
+.plan-muted{color:var(--text-2);font-size:14px}
+.plan-muted b{color:var(--text)}
+.plan-stack{display:flex;height:16px;border-radius:8px;overflow:hidden;gap:3px;margin:var(--s-3) 0 var(--s-4)}
+.plan-stack i{display:block;height:100%}
+.plan-hgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-4)}
+.plan-hl{display:flex;align-items:center;gap:7px;font:600 14px/20px var(--font)}
+.plan-hl i,.plan-grp b i{width:10px;height:10px;border-radius:3px;flex:none}
+.plan-big{font:700 30px/38px var(--font);letter-spacing:-.03em;margin-top:2px}
+.plan-big small{font-size:15px;color:var(--text-3);font-weight:600;letter-spacing:0;margin-left:4px}
+.plan-hgrid .plan-muted{font-size:13px;color:var(--text-3)}
+.plan-flow-scroll{overflow-x:auto;margin:0 -8px;padding:0 8px;-webkit-overflow-scrolling:touch}
+#planFlow{display:block;width:100%;min-width:980px;height:auto}
+#planFlow text{font-family:var(--font);fill:var(--text)}
+#planFlow .pf-lnk{fill-opacity:.18;transition:fill-opacity .18s;cursor:pointer}
+:root[data-theme="dark"] #planFlow .pf-lnk{fill-opacity:.24}
+#planFlow .pf-lnk.on{fill-opacity:.5}
+#planFlow.has-focus .pf-lnk:not(.on){fill-opacity:.05}
+#planFlow .pf-node{transition:opacity .18s;cursor:pointer}
+#planFlow.has-focus .pf-node:not(.on){opacity:.3}
+#planFlow .pf-nm{font-weight:600;font-size:13.5px}
+#planFlow .pf-amt{font-family:var(--mono);font-size:12px;fill:var(--text-2)}
+#planFlow .pf-pct{font-family:var(--mono);font-size:11.5px;fill:var(--text-3)}
+#planFlow .pf-faint{fill:var(--text-3)}
+#planFlow .pf-strong{fill:var(--text);font-weight:500}
+#planFlow .pf-in{fill:#fff;font-weight:700;font-size:14px;letter-spacing:-.01em}
+#planFlow .pf-ina{fill:#fff;font-family:var(--mono);font-size:12px;opacity:.88}
+#planFlow .pf-hub{fill:var(--on-primary)}
+#planFlow .pf-col{font:600 10.5px var(--mono);letter-spacing:.09em;text-transform:uppercase;fill:var(--text-3)}
+#planFlow .pf-car{fill:none;stroke:var(--text-3);stroke-width:1.6;stroke-dasharray:4 5}
+#planFlow .pf-dot{fill:var(--text-3)}
+#planFlow .pf-note{font-family:var(--mono);font-size:11px;fill:var(--text-2)}
+#planFlow .pf-halo{paint-order:stroke;stroke:var(--surface);stroke-width:5px;stroke-linejoin:round}
+.plan-tip{position:fixed;z-index:60;pointer-events:none;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);box-shadow:var(--shadow-pop);
+  padding:12px 14px;min-width:230px;max-width:320px;font-size:13px;line-height:19px;opacity:0;transform:translateY(4px);transition:opacity .12s,transform .12s}
+.plan-tip.show{opacity:1;transform:none}
+.plan-tip b{display:block;font-size:14px;margin-bottom:2px}
+.plan-tip .t-amt{font-family:var(--mono);color:var(--text-2);margin-bottom:6px}
+.plan-tip .t-note{color:var(--text-3);margin:-2px 0 6px}
+.plan-tip ul{margin:0;padding:6px 0 0;list-style:none;border-top:1px solid var(--border)}
+.plan-tip li{display:flex;justify-content:space-between;gap:12px;color:var(--text-2)}
+.plan-tip li span:last-child{font-family:var(--mono)}
+.plan-rules{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s-3)}
+.plan-rules>div{background:var(--surface-2);border-radius:var(--r-lg);padding:var(--s-4)}
+.plan-rules b{display:block;font-size:14px}
+.plan-rules>div>span{display:block;font:700 20px/28px var(--font);letter-spacing:-.02em;margin-top:2px}
+.plan-rules p{margin:6px 0 0;color:var(--text-2);font-size:13px;line-height:19px}
+.plan-alloc{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px}
+.plan-grp{border-bottom:2px solid;padding-bottom:10px;margin-bottom:4px}
+.plan-grp b{display:flex;align-items:center;gap:8px;font-size:16px}
+.plan-grp div{display:flex;justify-content:space-between;font-family:var(--mono);font-size:12.5px;color:var(--text-2);margin-top:4px}
+.plan-post{padding:10px 0;border-bottom:1px solid var(--border)}
+.plan-post:last-child{border-bottom:0}
+.plan-post-top{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:600}
+.plan-post-top span:last-child{font-family:var(--mono);font-size:13px;font-weight:500}
+.plan-post-sub{font-size:12px;color:var(--text-3);margin-top:1px}
+.plan-post ul{list-style:none;margin:6px 0 0;padding:0}
+.plan-post li{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;line-height:19px;color:var(--text-2)}
+.plan-post li em{font-style:normal;color:var(--text-3);font-size:11px;margin-left:6px;white-space:nowrap}
+.plan-post li span:last-child{font-family:var(--mono);font-size:12px;white-space:nowrap}
+.plan-foot{color:var(--text-3);font-size:12px;margin:var(--s-4) 0 0}
+@media (max-width:900px){
+  .plan-hgrid,.plan-rules,.plan-alloc{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:640px){
+  .plan-title{font-size:28px;line-height:34px}
+  .plan-hgrid{gap:var(--s-3)} .plan-big{font-size:24px;line-height:30px}
+  .plan-rules,.plan-alloc{grid-template-columns:minmax(0,1fr)}
+  #route-planning .block + .block{border-top:8px solid var(--surface-2) !important;margin:0 -20px !important;padding:var(--s-5) 20px !important}
+  .plan-flow-scroll{margin:0 -20px;padding:0 20px}
+  .tabbar{grid-template-columns:1fr 1fr 72px 1fr}
+}

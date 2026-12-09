@@ -507,12 +507,16 @@ function render() {
   reconcilePending();
   renderPendingBanner();
   document.querySelectorAll('.tabs a, .tabbar-item').forEach(a => a.classList.toggle('active', a.dataset.route === STATE.route));
-  const ov = document.getElementById('route-overzicht'), hi = document.getElementById('route-historiek');
-  const wasHidden = (STATE.route === 'overzicht' ? ov : hi).hidden;
+  if (!['overzicht', 'historiek', 'planning'].includes(STATE.route)) STATE.route = 'overzicht';
+  const ov = document.getElementById('route-overzicht'), hi = document.getElementById('route-historiek'), pl = document.getElementById('route-planning');
+  const wasHidden = ({ overzicht: ov, historiek: hi, planning: pl })[STATE.route].hidden;
   ov.hidden = STATE.route !== 'overzicht';
   hi.hidden = STATE.route !== 'historiek';
+  pl.hidden = STATE.route !== 'planning';
+  document.getElementById('potFilter').style.display = STATE.route === 'planning' ? 'none' : '';
   if (wasHidden) window.scrollTo(0, 0);
   if (STATE.route === 'overzicht') renderOverzicht();
+  else if (STATE.route === 'planning') renderPlanning();
   else renderHistoriek();
 }
 
