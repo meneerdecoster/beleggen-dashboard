@@ -740,7 +740,7 @@ function renderOverzicht() {
       </div>
       <div class="row-value">
         <div class="row-amount num"><span class="${blurCls()}">${fmtEUR.format(p.liveValue)}</span></div>
-        <div class="row-gain ${gain >= 0 ? 'gain' : 'loss'}">${fmtPct(gainPct)}</div>
+        <div class="row-gain ${gain >= 0 ? 'gain' : 'loss'}"><span class="${blurCls()}">${gain >= 0 ? '+' : '−'}€${Math.round(Math.abs(gain)).toLocaleString('nl-BE')}</span> · ${fmtPct(gainPct)}</div>
       </div></div>`;
   }).join('') : '<div class="empty">Geen beleggingen in deze weergave.</div>';
 
