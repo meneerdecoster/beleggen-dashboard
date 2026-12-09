@@ -58,7 +58,6 @@ async function refreshFromGitHub() {
   const token = getToken();
   if (!token) return;
   STATE.pricesStatus = 'loading';
-  render();
   try {
     const data = await fetchData(token);
     STATE.data = data;
@@ -192,6 +191,8 @@ function setToken(token, remember) {
   else { sessionStorage.setItem('vermogen_token', token); localStorage.removeItem('vermogen_token'); }
 }
 function forgetToken() {
+  localStorage.removeItem('vermogen_cache');
+  localStorage.removeItem('vermogen_plan_cache');
   localStorage.removeItem('vermogen_token');
   sessionStorage.removeItem('vermogen_token');
 }
@@ -212,7 +213,7 @@ document.getElementById('unlockBtn').addEventListener('click', async () => {
     const data = await fetchData(token);
     setToken(token, remember);
     STATE.data = data;
-    showApp();
+    showApp(false);
     maybeOfferFaceIdSetup();
   } catch (e) {
     if (e.status === 401) errEl.textContent = 'Dit token werkt niet (meer). Misschien verlopen?';
@@ -229,11 +230,16 @@ async function fetchData(token) {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
   });
   if (!res.ok) { const err = new Error('fetch failed'); err.status = res.status; throw err; }
-  const [json, koersTijd] = await Promise.all([res.json(), fetchKoersTime(token)]);
+  const json = await res.json();
   const decoded = decodeURIComponent(escape(atob(json.content.replace(/\n/g, ''))));
   const data = JSON.parse(decoded);
   data._sha = json.sha;
-  data._koersTijd = data.meta?.koersTijd || koersTijd;
+  data._koersTijd = data.meta?.koersTijd || STATE.data?._koersTijd || null;
+  saveCache(data);
+  if (!data.meta?.koersTijd) {
+    // tijdstip van de laatste koersupdate apart en niet-blokkerend ophalen
+    fetchKoersTime(token).then(t => { if (t && STATE.data === data) { data._koersTijd = t; saveCache(data); render(); } });
+  }
   return data;
 }
 // Tijdstip van de laatste koersupdate = datum van de laatste commit "Koersupdate …" op data.json
@@ -253,24 +259,42 @@ function fmtKoersTijd(iso) {
   return `${dag} om ${String(d.getHours()).padStart(2, '0')}u${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+// ---------- Lokale cache: meteen tonen, op de achtergrond verversen ----------
+function saveCache(data) {
+  try { localStorage.setItem('vermogen_cache', JSON.stringify(data)); } catch (e) {}
+}
+function loadCache() {
+  try { return JSON.parse(localStorage.getItem('vermogen_cache') || 'null'); } catch (e) { return null; }
+}
+
 async function tryAutoUnlock() {
   const token = getToken();
   if (!token) return;
+  const cached = loadCache();
+  if (cached) {
+    // laatst gekende data meteen tonen; verse data komt binnen enkele tellen
+    STATE.data = cached;
+    showApp(true);
+    return;
+  }
+  if (typeof ensurePlanning === 'function') ensurePlanning(); // parallel ophalen
   try {
     const data = await fetchData(token);
     STATE.data = data;
-    showApp();
+    showApp(false);
   } catch (e) {
     // token niet meer geldig -> toon ontgrendelscherm opnieuw
   }
 }
 
-function showApp() {
+let refreshTimer = null;
+function showApp(fromCache) {
   document.getElementById('unlock').hidden = true;
   document.getElementById('app').hidden = false;
   render();
-  refreshFromGitHub();
-  setInterval(refreshFromGitHub, CONFIG.dataRefreshMs);
+  if (fromCache) refreshFromGitHub();
+  if (typeof ensurePlanning === 'function') ensurePlanning();
+  if (!refreshTimer) refreshTimer = setInterval(refreshFromGitHub, CONFIG.dataRefreshMs);
 }
 
 // ---------- Pending (localStorage) ----------
@@ -475,6 +499,7 @@ async function submitDirect(req, hostEl) {
       applyReqToData(data, req);
       const committed = await commitDataJson(data, `App: ${txDescription(req)} (${req.id})`);
       STATE.data = committed;
+      saveCache(committed);
       reconcilePending();
       render();
       root.innerHTML = successHtml();

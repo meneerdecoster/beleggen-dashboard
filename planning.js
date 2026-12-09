@@ -25,11 +25,25 @@ async function fetchPlanning(token) {
 }
 
 async function ensurePlanning(force) {
-  if ((PLAN.data && !force) || PLAN.loading) return;
+  if (PLAN.loading) return;
+  if (!PLAN.data) {
+    // laatst gekende planning meteen tonen
+    try { PLAN.data = JSON.parse(localStorage.getItem('vermogen_plan_cache') || 'null'); } catch (e) {}
+    if (PLAN.data && STATE.route === 'planning') renderPlanning();
+  }
+  if (PLAN.fresh && !force) return;
   PLAN.loading = true; PLAN.error = null;
-  try { PLAN.data = await fetchPlanning(getToken()); }
-  catch (e) { PLAN.error = e.status === 404 ? 'planning.json staat nog niet in beleggen-data.' : 'Planning kon niet geladen worden.'; }
-  finally { PLAN.loading = false; if (STATE.route === 'planning') renderPlanning(); }
+  try {
+    const fresh = await fetchPlanning(getToken());
+    const changed = JSON.stringify(fresh) !== JSON.stringify(PLAN.data);
+    PLAN.data = fresh; PLAN.fresh = true;
+    try { localStorage.setItem('vermogen_plan_cache', JSON.stringify(fresh)); } catch (e) {}
+    PLAN.loading = false;
+    if (changed && STATE.route === 'planning') renderPlanning();
+  } catch (e) {
+    PLAN.loading = false;
+    if (!PLAN.data) { PLAN.error = e.status === 404 ? 'planning.json staat nog niet in beleggen-data.' : 'Planning kon niet geladen worden.'; if (STATE.route === 'planning') renderPlanning(); }
+  }
 }
 
 function planModel(d) {
@@ -56,7 +70,7 @@ function renderPlanning() {
   const el = document.getElementById('route-planning');
   if (!PLAN.data) {
     el.innerHTML = `<section class="block"><div class="chart-empty">${PLAN.error ? esc(PLAN.error) : 'Planning laden…'}</div></section>`;
-    if (!PLAN.error) ensurePlanning();
+    if (!PLAN.error && !PLAN.loading) ensurePlanning();
     return;
   }
   const M = planModel(PLAN.data), I = M.I, bl = blurCls();
