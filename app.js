@@ -440,13 +440,9 @@ async function commitDataJson(data, message) {
   return toSend;
 }
 
-function pushYahooPending(data, entry) {
-  if (!data.yahooPending) data.yahooPending = [];
-  data.yahooPending.push({
-    id: genId(), date: entry.date, pot: entry.pot, ticker: entry.ticker || null,
-    sharesDelta: entry.sharesDelta || 0, cashDelta: entry.cashDelta || 0, note: entry.note
-  });
-}
+// Yahoo Finance wordt niet meer bijgehouden (sinds 9 dec 2026): de app is de enige bron.
+function pushYahooPending() {}
+
 
 function applyTransfer(data, req) {
   data.accounts[req.from.pot][req.from.account] -= req.amount;
@@ -1041,19 +1037,6 @@ function renderHistoriek() {
     toast('Verzoek ongedaan gemaakt');
     renderHistoriek();
   }));
-
-  // Yahoo Finance-sync nog te doen (data.json is al bijgewerkt, enkel de Yahoo Finance-
-  // spiegel moet nog volgen bij de eerstvolgende scheduled koersupdate)
-  for (const y of (STATE.data.yahooPending || []).filter(y => potMatches(y.pot))) {
-    const div = document.createElement('div');
-    div.className = 'hist-row is-pending';
-    div.innerHTML = `<span class="hist-date">${fmtDate(y.date)}</span>
-      <span class="hist-icon">◷</span>
-      <div><div class="row-name">${y.note}</div>
-        <div class="hist-sub">${fmtDate(y.date)} · verwerkt in data.json, Yahoo Finance volgt nog</div></div>
-      <span class="pill pending">Yahoo Finance synct nog</span>`;
-    listEl.appendChild(div);
-  }
 
   let txs = [...(STATE.data.transactions || [])];
   txs = txs.filter(txPotMatches);
