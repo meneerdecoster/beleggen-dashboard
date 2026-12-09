@@ -92,7 +92,7 @@ function renderPlanning() {
     <h2 class="block-title">Afspraken</h2>
     <div class="plan-rules">
       <div><b>Vaste storting</b><span class="num">${money(I.vasteStorting, fmtEUR)}</span><p>Ieder elke maand, via een doorlopende opdracht naar de gezamenlijke zichtrekening. Gelijk aan het gewone maandloon van Sévérine.</p></div>
-      <div><b>Extra storting, 2x per jaar</b><span class="num">± ${money(I.extraStorting * 6)}</span><p>Sévérines vakantiegeld (eind mei) en eindejaarstoelage (december) komen rechtstreeks op de gezamenlijke rekening. Michaël stort telkens hetzelfde bedrag uit zijn vakantiegeld en 13e maand. Herinneringen staan in de agenda op 1 juni en 3 januari.</p></div>
+      <div><b>Vakantiegeld & 13e maand</b><span class="num">juni & januari</span><p>Niet in deze maandplanning. Sévérines vakantiegeld en eindejaarstoelage komen op de gezamenlijke rekening; Michaël stort telkens hetzelfde bedrag bij. Dat geld verdelen jullie dan manueel. Herinneringen staan in de agenda.</p></div>
       <div><b>Overschot Michaël</b><span class="num">${money(I.overschotMichael, fmtEUR)}</span><p>Netto loon min vaste storting gaat elke maand volledig naar de wereld-ETF. Maaltijdcheques en de bedrijfswagen komen het gezin ten goede en worden niet verrekend.</p></div>
       <div><b>Kinderen ten laste</b><span class="num">bij niemand</span><p>Het belastingvoordeel komt via de jaarlijkse teruggave. Die gaat naar de gezamenlijke rekening en wordt in één keer belegd.</p></div>
     </div>
@@ -147,7 +147,7 @@ function drawPlanFlow(M) {
   nodes.prive = { x: X.prive, w: BOX, y: 40, h: I.michaelNetto * K, v: I.michaelNetto, color: 'var(--primary)', hub: 'Privérekening|Michaël' };
   const mV = I.michaelNetto + I.maaltijdcheques, gV = I.groeipakket + I.schooltoeslag;
   nodes.michael = { x: X.inc, w: BAR, y: 40, h: mV * K, v: mV, color: 'var(--text-2)', inc: [['Michaël', 'pf-nm'], [`€${(I.michaelBruto || 0).toLocaleString('nl-BE')} bruto`, 'pf-amt pf-faint ' + bl], [`${fmt(I.michaelNetto)} netto`, 'pf-amt ' + bl], [`+ ${fmt(I.maaltijdcheques)} maaltijdcheques`, 'pf-amt pf-faint ' + bl]] };
-  nodes.severine = { x: X.inc, w: BAR, y: nodes.michael.y + nodes.michael.h + 90, h: I.severineNetto * K, v: I.severineNetto, color: 'var(--text-2)', inc: [['Sévérine', 'pf-nm'], [`${fmt(I.severineNetto)} netto`, 'pf-amt ' + bl], ['gemiddeld per maand', 'pf-amt pf-faint']] };
+  nodes.severine = { x: X.inc, w: BAR, y: nodes.michael.y + nodes.michael.h + 90, h: I.severineNetto * K, v: I.severineNetto, color: 'var(--text-2)', inc: [['Sévérine', 'pf-nm'], [`${fmt(I.severineNetto)} netto`, 'pf-amt ' + bl], ['gewoon maandloon', 'pf-amt pf-faint']] };
   nodes.groei = { x: X.inc, w: BAR, y: nodes.severine.y + nodes.severine.h + 40, h: Math.max(gV * K, 2), v: gV, color: 'var(--text-2)', inc: [['Groeipakket', 'pf-nm'], [`${fmt(gV)}`, 'pf-amt ' + bl]] };
   const H = Math.max(y + 20, nodes.groei.y + nodes.groei.h + 40, nodes.joint.y + nodes.joint.h + 20);
 
@@ -155,9 +155,9 @@ function drawPlanFlow(M) {
   const storting = I.vasteStorting + I.extraStorting;
   L('michael', 'prive', I.michaelNetto, { label: 'Netto loon Michaël' });
   L('prive', 'pot_Vermogen', I.overschotMichael, { label: 'Overschot loon → wereld-ETF' });
-  L('prive', 'joint', storting, { label: 'Storting Michaël', note: `${fmtEUR.format(I.vasteStorting)} per maand + 2x per jaar extra (gemiddeld ${fmtEUR.format(I.extraStorting)})` });
+  L('prive', 'joint', storting, { label: 'Vaste storting Michaël', note: 'Doorlopende opdracht, gelijk aan het gewone maandloon van Sévérine' });
   L('michael', 'joint', I.maaltijdcheques, { label: 'Maaltijdcheques', via: X.prive + BOX + 30 });
-  L('severine', 'joint', I.severineNetto, { label: 'Loon Sévérine (rechtstreeks)', note: 'Volledig loon, ook vakantiegeld en eindejaarstoelage' });
+  L('severine', 'joint', I.severineNetto, { label: 'Loon Sévérine (rechtstreeks)', note: 'Gewoon maandloon, rechtstreeks op de gezamenlijke rekening' });
   L('groei', 'joint', gV, { label: 'Groeipakket' });
   flowPots.forEach(p => L('joint', 'pot_' + p.name, p.vJoint, { label: `Naar potje ${p.name}` }));
   flowPots.forEach(p => p.posts.forEach(x => L('pot_' + p.name, x.id, x.v, { label: x.name })));
