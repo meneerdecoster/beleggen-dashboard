@@ -96,13 +96,13 @@ function renderPlanning() {
         ['Komt binnen', 'Loon Sévérine', 'AgODi', 'Gezamenlijke zichtrekening', I.severineNetto, 'Laatste werkdag van de maand', 'auto'],
         ['Komt binnen', 'Loon Michaël', 'Vanbreda', 'Privérekening Michaël', I.michaelNetto, 'Rond het einde van de maand', 'auto'],
         ['Komt binnen', 'Groeipakket', 'MyFamily', 'Gezamenlijke zichtrekening', I.groeipakket + I.schooltoeslag, 'Rond de 8e', 'auto'],
-        ['Komt binnen', 'Maaltijdcheques', 'Vanbreda', 'Maaltijdchequekaart', I.maaltijdcheques, 'Per gewerkte dag, voor de supermarkt', 'auto'],
+        ['Komt binnen', 'Maaltijdcheques', 'Vanbreda', 'Maaltijdchequekaart', I.maaltijdcheques, 'Per gewerkte dag', 'auto'],
         ['Doorlopende opdracht', 'Vaste storting Michaël', 'Privérekening Michaël', 'Gezamenlijke zichtrekening', I.vasteStorting, 'De 1e van de maand', 'order'],
         ['Doorlopende opdracht', 'Naar Gezin-ETF', 'Gezamenlijke zichtrekening', 'MeDirect Gezin', (PLAN.data.posten.find(p => p.post === 'Gezin-ETF') || {}).maand || 0, 'De 2e van de maand', 'order'],
         ['Doorlopende opdracht', 'Naar wereld-ETF', 'Privérekening Michaël', 'MeDirect Beleggingen', I.overschotMichael, 'De 2e van de maand', 'order'],
         ['Zelf doen', 'SPYI kopen (Gezin)', 'MeDirect Gezin', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
         ['Zelf doen', 'SPYI kopen (Mich)', 'MeDirect Beleggingen', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
-        ['Gaat automatisch af', 'Lening, nutsvoorzieningen, verzekeringen', 'Gezamenlijke zichtrekening', 'Bank en leveranciers', M.pots[1].v, 'Domiciliëringen, verspreid over de maand', 'auto'],
+        ['Domiciliëring', 'Lening, energie, verzekeringen', 'Gezamenlijke zichtrekening', 'Bank en leveranciers', M.pots[1].v, 'Verspreid over de maand', 'auto'],
       ].map(([kind, what, from, to, amt, when, cls]) => `<div class="plan-tx-row is-${cls}">
         <span class="plan-tx-kind">${kind}</span>
         <div class="plan-tx-main"><b>${esc(what)}</b><span>${esc(from)} → ${esc(to)}</span></div>

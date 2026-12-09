@@ -472,8 +472,10 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
 .plan-tx-when{color:var(--text-2);font-size:13px}
 .plan-tx-amt{text-align:right;font-weight:600}
 @media (max-width:640px){
-  .plan-tx-row{grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}
-  .plan-tx-kind{grid-column:1/-1}
-  .plan-tx-when{grid-column:1/2;order:4}
-  .plan-tx-amt{grid-row:2}
+  .plan-tx-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"kind when" "main amt";gap:8px 12px;padding:14px 0}
+  .plan-tx-kind{grid-area:kind;font-size:10.5px;padding:2px 8px}
+  .plan-tx-when{grid-area:when;text-align:right;font-size:12px;color:var(--text-3);align-self:center}
+  .plan-tx-main{grid-area:main;min-width:0}
+  .plan-tx-main span{font-size:12.5px}
+  .plan-tx-amt{grid-area:amt;align-self:start;font-size:15px}
 }
