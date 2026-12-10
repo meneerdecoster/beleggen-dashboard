@@ -90,7 +90,7 @@ async function refreshPricesLive() {
     if (!res.ok) throw new Error('dispatch ' + res.status);
     const t0 = Date.now();
     while (Date.now() - t0 < 150000) {
-      await new Promise(r => setTimeout(r, 5000));
+      await new Promise(r => setTimeout(r, Date.now() - t0 < 6000 ? 6000 - (Date.now() - t0) : 2000));
       try {
         const data = await fetchData(token);
         if ((data.meta?.koersTijd || '') && data.meta.koersTijd !== before) {
@@ -271,7 +271,7 @@ document.getElementById('unlockBtn').addEventListener('click', async () => {
 async function fetchData(token) {
   const url = `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/contents/${CONFIG.dataPath}?ref=${CONFIG.branch}`;
   const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
+    cache: 'no-store', headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
   });
   if (!res.ok) { const err = new Error('fetch failed'); err.status = res.status; throw err; }
   const json = await res.json();
@@ -290,7 +290,7 @@ async function fetchData(token) {
 async function fetchKoersTime(token) {
   try {
     const url = `https://api.github.com/repos/${CONFIG.owner}/${CONFIG.dataRepo}/commits?path=${CONFIG.dataPath}&sha=${CONFIG.branch}&per_page=30`;
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' } });
+    const res = await fetch(url, { cache: 'no-store', headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' } });
     if (!res.ok) return null;
     const c = (await res.json()).find(c => /koers/i.test(c.commit?.message || ''));
     return c ? (c.commit.committer?.date || c.commit.author?.date) : null;
