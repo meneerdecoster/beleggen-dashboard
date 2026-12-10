@@ -481,3 +481,21 @@ details summary{cursor:pointer;color:var(--accent);font-size:13px;margin:var(--s
   .plan-tx-main span{font-size:12.5px}
   .plan-tx-amt{grid-area:amt;align-self:start;font-size:15px}
 }
+
+/* Rendement los van eigen inleg */
+.hero-split{display:flex;flex-wrap:wrap;gap:2px 16px;margin-top:6px;font:500 13.5px/20px var(--font);color:var(--text-3)}
+.hero-split b{font-weight:600;color:var(--text-2)}
+.hero-split b.gain{color:var(--gain)}
+.hero-split b.loss{color:var(--loss)}
+.hist-meta{margin-top:4px;font:500 13px/18px var(--font);color:var(--text-3)}
+/* Omlaag trekken om te verversen */
+html,body{overscroll-behavior-y:contain}
+.ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 8px);width:36px;height:36px;margin-top:0;border-radius:50%;
+  background:var(--surface);box-shadow:0 2px 10px rgba(0,0,0,.15);display:flex;align-items:center;justify-content:center;
+  transform:translate(-50%,0);opacity:0;z-index:60;pointer-events:none;color:var(--text-2);transition:opacity .15s}
+.ptr svg{width:18px;height:18px}
+.ptr.ready{color:var(--text)}
+.ptr.spin{opacity:1!important;transform:translate(-50%,60px)!important;animation:ptrspin .8s linear infinite}
+@keyframes ptrspin{to{transform:translate(-50%,60px) rotate(360deg)}}
+
+.field-hint{margin-top:6px;font:500 12.5px/17px var(--font);color:var(--text-3)}

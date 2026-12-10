@@ -113,6 +113,18 @@ async function refreshPricesLive() {
   }
 }
 
+// Automatisch live verversen bij openen of terugkeren naar de app als de koersen ouder zijn dan 3 uur
+const STALE_MS = 3 * 3600e3;
+let lastAutoLive = 0;
+function maybeAutoRefreshPrices() {
+  if (!STATE.data || livePriceBusy || document.visibilityState !== 'visible') return;
+  const kt = STATE.data._koersTijd || STATE.data.meta?.koersTijd;
+  const age = kt ? Date.now() - new Date(kt).getTime() : Infinity;
+  if (age < STALE_MS || Date.now() - lastAutoLive < 10 * 60e3) return;
+  lastAutoLive = Date.now();
+  refreshPricesLive();
+}
+
 // ---------- Face ID (WebAuthn platform-authenticator) ----------
 // Puur client-side toestelslot: er is geen server om de handtekening te verifiëren,
 // maar dat hoeft ook niet. navigator.credentials.get() slaagt enkel als het juiste
@@ -336,7 +348,7 @@ function showApp(fromCache) {
   document.getElementById('unlock').hidden = true;
   document.getElementById('app').hidden = false;
   render();
-  if (fromCache) refreshFromGitHub();
+  (fromCache ? refreshFromGitHub() : Promise.resolve()).then(maybeAutoRefreshPrices);
   if (typeof ensurePlanning === 'function') ensurePlanning();
   if (!refreshTimer) refreshTimer = setInterval(refreshFromGitHub, CONFIG.dataRefreshMs);
 }
@@ -702,6 +714,29 @@ function renderLineChart(wrap, pts, { onScrub, onLeave, height = 180 } = {}) {
   svgEl.addEventListener('pointercancel', hide);
 }
 
+// Eigen inleg = stortingen min opnames (geld dat van buiten je vermogen komt of eruit gaat).
+// Rendement = verandering van het vermogen min die inleg. Rendement-% volgens Modified Dietz
+// (inleg tijdsgewogen), zoals Parqet/Getquin het rendement los van stortingen tonen.
+function inlegFlows(t0, t1, pot = STATE.pot) {
+  return (STATE.data.transactions || []).filter(x => x.type === 'cash' && (x.kind === 'storting' || x.kind === 'opname')
+    && (pot === 'alles' || x.pot === pot))
+    .map(x => ({ t: isoToT(x.date), a: x.amount }))
+    .filter(f => f.t > t0 && f.t <= t1);
+}
+function returnSplit(v0, v1, t0, t1, pot) {
+  const flows = inlegFlows(t0, t1, pot);
+  const inleg = flows.reduce((a, f) => a + f.a, 0);
+  const rend = v1 - v0 - inleg;
+  const span = Math.max(1, t1 - t0);
+  const denom = v0 + flows.reduce((a, f) => a + f.a * (t1 - f.t) / span, 0);
+  return { inleg, rend, pct: denom > 0 ? rend / denom * 100 : 0 };
+}
+function splitLine(r) {
+  const cls = r.rend >= 0 ? 'gain' : 'loss';
+  const e = v => (v >= 0 ? '+' : '−') + '€' + Math.round(Math.abs(v)).toLocaleString('nl-BE');
+  return `<div class="hero-split"><span>Rendement <b class="${cls}"><span class="${blurCls()}">${e(r.rend)}</span> (${fmtPct(r.pct)})</b></span><span>Inleg <b><span class="${blurCls()}">${e(r.inleg)}</span></b></span></div>`;
+}
+
 function gainLine(diff, base, suffix) {
   const pct = base ? (diff / base) * 100 : 0;
   const cls = diff >= 0 ? 'gain' : 'loss';
@@ -739,6 +774,8 @@ function renderOverzicht() {
       gainEl.innerHTML = pts.length >= 2
         ? gainLine(p.v - first.v, first.v, p.now ? RANGE_LABEL[STATE.range.ov] : 'op ' + fmtChartDate(p.t))
         : '';
+      const splitEl = document.getElementById('heroSplit');
+      if (splitEl) splitEl.innerHTML = pts.length >= 2 ? splitLine(returnSplit(first.v, p.v, first.t, p.now ? Date.now() : p.t)) : '';
     };
     setHead(pts[pts.length - 1] || { v: t.total, now: true });
     renderLineChart(document.getElementById('ovChart'), pts, { onScrub: (p) => setHead(p), onLeave: () => setHead(pts[pts.length - 1]) });
@@ -1014,6 +1051,14 @@ function renderSnapshotTable() {
 }
 
 function renderHistoriek() {
+  const snapsAll = [...(STATE.data.snapshots || [])].sort((a, b) => a.date.localeCompare(b.date));
+  const metaEl = document.getElementById('histMeta');
+  if (metaEl) {
+    const last = snapsAll[snapsAll.length - 1];
+    const n = new Date(); const next = new Date(n.getFullYear(), n.getMonth() + 1, 1);
+    const fmt = d => d.toLocaleDateString('nl-BE', { day: 'numeric', month: 'short', year: 'numeric' });
+    metaEl.textContent = (last ? `Laatste momentopname: ${fmt(new Date(last.date + 'T00:00:00'))}` : 'Nog geen momentopname') + ` · volgende: ${fmt(next)}`;
+  }
   renderSnapshotChart();
   renderSnapshotTable();
   const filtersEl = document.getElementById('histFilters');
@@ -1543,6 +1588,7 @@ function openCashDrawer() {
         <div class="segmented2" id="txSwitch"><button data-t="buy">Koop</button><button data-t="sell">Verkoop</button><button class="active" data-t="cash">Cash</button></div>
         <div class="field"><label>Soort</label>
           <div class="chips" id="cKind">${Object.entries(CASH_KINDS).map(([k, v], i) => `<button class="chip ${i === 0 ? 'chip-active' : ''}" data-k="${k}">${v.label}</button>`).join('')}</div>
+          <div class="field-hint">Storting en opname tellen als eigen inleg (bv. loon dat binnenkomt), niet als rendement.</div>
         </div>
         <div class="field"><label>Rekening</label><select id="cAcct">${options}</select></div>
         <div class="field"><label>Bedrag (€)</label><input type="number" step="0.01" inputmode="decimal" id="cAmount" class="amount-input" placeholder="0,00"></div>
@@ -1802,7 +1848,35 @@ async function checkForUpdate() {
     location.reload();
   } catch (e) { /* offline: gewoon verder */ }
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkForUpdate(); maybeAutoRefreshPrices(); } });
+
+// ---------- Omlaag trekken om te verversen ----------
+(function pullToRefresh() {
+  const ind = document.createElement('div');
+  ind.className = 'ptr'; ind.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+  document.body.appendChild(ind);
+  let y0 = null, dy = 0;
+  const TH = 80;
+  const active = () => !document.getElementById('app').hidden && document.getElementById('drawer')?.classList.contains('open') !== true;
+  window.addEventListener('touchstart', e => { y0 = (window.scrollY <= 0 && active() && e.touches.length === 1) ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+  window.addEventListener('touchmove', e => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || window.scrollY > 0) { ind.style.opacity = 0; ind.style.transform = ''; return; }
+    const d = Math.min(dy, 130) * 0.6;
+    ind.style.opacity = Math.min(1, dy / TH);
+    ind.style.transform = `translate(-50%, ${d}px) rotate(${dy * 2.2}deg)`;
+    ind.classList.toggle('ready', dy > TH);
+  }, { passive: true });
+  window.addEventListener('touchend', () => {
+    if (y0 != null && dy > TH && !livePriceBusy) {
+      ind.classList.add('spin');
+      refreshPricesLive().finally(() => { ind.classList.remove('spin', 'ready'); ind.style.opacity = 0; ind.style.transform = ''; });
+      if (location.hash.startsWith('#/historiek') || location.hash.startsWith('#/planning')) { /* koersen gelden overal */ }
+    } else { ind.style.opacity = 0; ind.style.transform = ''; ind.classList.remove('ready'); }
+    y0 = null; dy = 0;
+  }, { passive: true });
+})();
 window.addEventListener('pageshow', (e) => { if (e.persisted) checkForUpdate(); });
 
 // init
