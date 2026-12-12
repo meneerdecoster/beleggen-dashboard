@@ -16,7 +16,7 @@ const fmtEUR0 = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'E
 const pctOf = (v, t) => (t ? (v / t * 100) : 0).toFixed(1).replace('.', ',') + '%';
 const planTag = (r) => {
   if (!r || !r.status) return '';
-  const cmp = /vergelijk/i.test(r.status);
+  const cmp = /vergelijk|nakijk/i.test(r.status);
   const info = r.statusInfo || r.status;
   return `<button type="button" class="plan-ico ${cmp ? 'is-cmp' : 'is-ok'}" data-info="${esc(info)}" aria-label="${esc(r.status)}">${cmp ? '⇄' : '✓'}</button>`;
 };
