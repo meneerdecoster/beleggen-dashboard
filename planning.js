@@ -68,8 +68,9 @@ function planModel(d) {
     return { name, color: POT_STYLE[name].color, posts, v: posts.reduce((s, p) => s + p.v, 0) };
   });
   const etfM = pots[0].posts.find(p => /Michaël/.test(p.name));
-  pots.forEach(p => { p.vJoint = p.posts.filter(x => x !== etfM).reduce((s, x) => s + x.v, 0); });
-  return { I, pots, etfM, total: I.totaalNetto };
+  const privM = pots.flatMap(p => p.posts).find(x => /^Privé Michaël/.test(x.name));
+  pots.forEach(p => { p.vJoint = p.posts.filter(x => x !== etfM && x !== privM).reduce((s, x) => s + x.v, 0); });
+  return { I, pots, etfM, privM, total: I.totaalNetto };
 }
 
 function renderPlanning() {
@@ -119,7 +120,7 @@ function renderPlanning() {
         ['Komt binnen', 'Maaltijdcheques', 'Vanbreda', 'Maaltijdchequekaart', I.maaltijdcheques, 'Per gewerkte dag', 'auto'],
         ['Doorlopende opdracht', 'Vaste storting Michaël', 'Privérekening Michaël', 'Gezamenlijke zichtrekening', I.vasteStorting, 'De 1e van de maand', 'order'],
         ['Doorlopende opdracht', 'Naar Gezin-ETF', 'Gezamenlijke zichtrekening', 'MeDirect Gezin', (PLAN.data.posten.find(p => p.post === 'Gezin-ETF') || {}).maand || 0, 'De 2e van de maand', 'order'],
-        ['Doorlopende opdracht', 'Naar wereld-ETF', 'Privérekening Michaël', 'MeDirect Beleggingen', I.overschotMichael, 'De 2e van de maand', 'order'],
+        ['Doorlopende opdracht', 'Naar wereld-ETF', 'Privérekening Michaël', 'MeDirect Beleggingen', M.etfM ? M.etfM.v : I.overschotMichael, 'De 2e van de maand', 'order'],
         ['Zelf doen', 'SPYI kopen (Gezin)', 'MeDirect Gezin', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
         ['Zelf doen', 'SPYI kopen (Mich)', 'MeDirect Beleggingen', 'Wereld-ETF', null, 'Beleggingsmoment, rond de 3e', 'manual'],
         ['Domiciliëring', 'Lening, energie, verzekeringen', 'Gezamenlijke zichtrekening', 'Bank en leveranciers', M.pots[1].v, 'Verspreid over de maand', 'auto'],
@@ -139,7 +140,7 @@ function renderPlanning() {
       <div><b>Vaste storting</b><span class="num">${money(I.vasteStorting, fmtEUR)}</span><p>Ieder elke maand, via een doorlopende opdracht naar de gezamenlijke zichtrekening. Gelijk aan het gewone maandloon van Sévérine.</p></div>
       <div><b>Vakantiegeld (juni)</b><span class="num">= vakantie</span><p>Sévérines vakantiegeld komt op de gezamenlijke rekening en Michaël stort hetzelfde bedrag bij. Daarmee betalen jullie de vakantie; wat overblijft gaat naar de buffer of Gezin-ETF.</p></div>
       <div><b>13e maand (januari)</b><span class="num">vrij te verdelen</span><p>Sévérines eindejaarstoelage en evenveel uit Michaëls 13e maand. Jullie verdelen dat samen: buffer, extra beleggen of iets groters.</p></div>
-      <div><b>Overschot Michaël</b><span class="num">${money(I.overschotMichael, fmtEUR)}</span><p>Netto loon min vaste storting gaat elke maand volledig naar de wereld-ETF. Maaltijdcheques en de bedrijfswagen komen het gezin ten goede en worden niet verrekend.</p></div>
+      <div><b>Overschot Michaël</b><span class="num">${money(I.overschotMichael, fmtEUR)}</span><p>Netto loon min vaste storting. Daarvan gaat elke maand een vast bedrag van ${money(M.etfM ? M.etfM.v : I.overschotMichael, fmtEUR)} naar de wereld-ETF; de rest blijft privé voor Gloed en eigen uitgaven. Maaltijdcheques en de bedrijfswagen komen het gezin ten goede en worden niet verrekend.</p></div>
       <div><b>Kinderen ten laste</b><span class="num">bij niemand</span><p>Het belastingvoordeel komt via de jaarlijkse teruggave. Die gaat naar de gezamenlijke rekening en wordt in één keer belegd.</p></div>
     </div>
   </section>
@@ -225,7 +226,8 @@ function drawPlanFlow(M) {
   const L = (s, t, v, o = {}) => { if (v > 0.004) links.push({ s, t, v, ...o }); };
   const storting = I.vasteStorting + I.extraStorting;
   L('michael', 'prive', I.michaelNetto, { label: 'Netto loon Michaël' });
-  L('prive', 'pot_Vermogen', I.overschotMichael, { label: 'Overschot loon → wereld-ETF' });
+  L('prive', 'pot_Vermogen', M.etfM ? M.etfM.v : I.overschotMichael, { label: 'Vast bedrag → wereld-ETF' });
+  if (M.privM) L('prive', 'pot_' + M.privM.pot, M.privM.v, { label: 'Privé Michaël (Gloed & eigen uitgaven)', note: 'Rest van het overschot, blijft op de privérekening' });
   L('prive', 'joint', storting, { label: 'Vaste storting Michaël', note: 'Doorlopende opdracht, gelijk aan het gewone maandloon van Sévérine' });
   L('michael', 'joint', I.maaltijdcheques, { label: 'Maaltijdcheques', via: X.prive + BOX + 30 });
   L('severine', 'joint', I.severineNetto, { label: 'Loon Sévérine (rechtstreeks)', note: 'Gewoon maandloon, rechtstreeks op de gezamenlijke rekening' });
