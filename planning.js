@@ -14,6 +14,7 @@ const POT_STYLE = {
 const POT_ORDER = ['Vermogen', 'Vaste lasten', 'Leven', 'Genieten'];
 const fmtEUR0 = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 const pctOf = (v, t) => (t ? (v / t * 100) : 0).toFixed(1).replace('.', ',') + '%';
+const planTag = (st) => !st ? '' : `<span class="plan-tag ${/vergelijk/i.test(st) ? 'is-cmp' : 'is-best'}">${/vergelijk/i.test(st) ? '⇄' : '★'} ${String(st).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))}</span>`;
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 async function fetchPlanning(token) {
@@ -147,9 +148,11 @@ function renderPlanning() {
       ${p.posts.map(x => {
         const echt = [x.echt2025 != null ? '2025: ' + fmtEUR0.format(x.echt2025) : '', x.echt2026 != null ? '2026: ' + fmtEUR0.format(x.echt2026) : ''].filter(Boolean).join(' · ');
         const showRows = x.rows.length > 1 || x.rows[0].onderdeel;
+        const tags = showRows ? '' : x.rows.map(r => planTag(r.status)).join('');
         return `<div class="plan-post"><div class="plan-post-top"><span>${esc(x.name)}</span><span class="num">${money(x.v)}</span></div>
+        ${tags ? `<div class="plan-tags">${tags}</div>` : ''}
         ${echt ? `<div class="plan-post-sub">Echt: <span class="${bl}">${echt}</span></div>` : ''}
-        ${showRows ? `<ul>${x.rows.map(r => `<li><span>${esc(r.onderdeel || r.post)}${r.update ? `<em>${esc(r.update)}</em>` : ''}</span><span class="num ${bl}">${fmtEUR.format(r.maand)}</span></li>`).join('')}</ul>` : ''}
+        ${showRows ? `<ul>${x.rows.map(r => `<li><span>${esc(r.onderdeel || r.post)}${r.update ? `<em>${esc(r.update)}</em>` : ''}${planTag(r.status)}</span><span class="num ${bl}">${fmtEUR.format(r.maand)}</span></li>`).join('')}</ul>` : ''}
         </div>`; }).join('')}
     </div>`).join('')}</div>
   </section>
